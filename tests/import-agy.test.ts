@@ -87,7 +87,7 @@ test("import reads keyring first, keeps other providers, and pins the validated 
     configFile: s.configFile, env: {},
   });
   assert.deepEqual(refreshed.agyOAuthClient, { clientId, clientSecret });
-  assert.deepEqual(s.calls, ["refresh_token", "project", "refresh_token", "project"]);
+  assert.deepEqual(s.calls, ["refresh_token", "project", "refresh_token"]);
 });
 
 test("import can use the private fallback file and discover the OAuth client on a clean Pi install", { skip: process.platform !== "linux" }, async (t) => {

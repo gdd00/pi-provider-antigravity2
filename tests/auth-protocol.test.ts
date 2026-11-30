@@ -184,23 +184,15 @@ test("fetchProjectId sends ANTIGRAVITY loadCodeAssist without Host and falls bac
   assert.equal(fallback, FALLBACK_PROJECT_ID);
 });
 
-test("refreshAntigravityToken normalizes malformed refresh token and preserves known projectId", async () => {
-  const calls: Array<{ url: string; body: string }> = [];
+test("refreshAntigravityToken sends the agy form and skips discovery with an existing project ID", async () => {
+  const calls: Array<{ url: string; init?: RequestInit }> = [];
   const mockFetch: typeof fetch = async (input, init) => {
-    const url = String(input);
-    const body = String(init?.body ?? "");
-    calls.push({ url, body });
-    if (url === "https://oauth2.googleapis.com/token") {
-      return new Response(
-        JSON.stringify({
-          access_token: "ya29.refreshed",
-          refresh_token: "-1//09_returned_hyphen",
-          expires_in: 3600,
-        }),
-        { status: 200 },
-      );
-    }
-    return new Response("Unavailable", { status: 503 });
+    calls.push({ url: String(input), init });
+    return Response.json({
+      access_token: "ya29.refreshed",
+      refresh_token: "-1//09_returned_hyphen",
+      expires_in: 3600,
+    });
   };
 
   const updated = await refreshAntigravityToken(
@@ -214,9 +206,21 @@ test("refreshAntigravityToken normalizes malformed refresh token and preserves k
     TEST_CLIENT_OPTIONS,
   );
 
-  const tokenParams = new URLSearchParams(calls[0].body);
-  assert.equal(tokenParams.get("refresh_token"), "1//03_leading_hyphen");
-  assert.equal(tokenParams.get("grant_type"), "refresh_token");
+  assert.deepEqual(calls.map(call => call.url), ["https://oauth2.googleapis.com/token"]);
+  assert.equal(calls[0].init?.method, "POST");
+  assert.equal(calls[0].init?.redirect, "error");
+  assert.deepEqual(Object.fromEntries(new Headers(calls[0].init?.headers)), {
+    "accept-encoding": "gzip",
+    "content-type": "application/x-www-form-urlencoded",
+    "user-agent": "Go-http-client/1.1",
+  });
+  const tokenParams = new URLSearchParams(String(calls[0].init?.body));
+  assert.deepEqual([...tokenParams], [
+    ["client_id", TEST_CLIENT_OPTIONS.clientId],
+    ["client_secret", TEST_CLIENT_OPTIONS.clientSecret],
+    ["grant_type", "refresh_token"],
+    ["refresh_token", "1//03_leading_hyphen"],
+  ]);
 
   assert.equal(updated.refresh, "1//09_returned_hyphen");
   assert.deepEqual(JSON.parse(getApiKey(updated)), {
@@ -322,7 +326,7 @@ test("resolveOrRefreshCredentialSource refreshes missing or expired OAuth access
   assert.equal(fetchCalls, 2);
   assert.deepEqual(emptyAccess, { token: "ya29.minted", projectId: "proj-minted" });
 
-  // Expired access (expires: 0) with valid refresh also refreshes while preserving existing projectId on loadCodeAssist failure.
+  // Expired access refreshes while reusing the existing project ID.
   const expiredAccess = await resolveOrRefreshCredentialSource(
     {
       credential: {
@@ -336,12 +340,8 @@ test("resolveOrRefreshCredentialSource refreshes missing or expired OAuth access
       now: () => freshNow,
       clientOptions: TEST_CLIENT_OPTIONS,
       fetchImpl: async (input) => {
-        if (String(input) === "https://oauth2.googleapis.com/token") {
-          return new Response(JSON.stringify({ access_token: "ya29.renewed", expires_in: 3600 }), {
-            status: 200,
-          });
-        }
-        return new Response("down", { status: 503 });
+        assert.equal(String(input), "https://oauth2.googleapis.com/token");
+        return Response.json({ access_token: "ya29.renewed", expires_in: 3600 });
       },
     },
   );

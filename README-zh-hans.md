@@ -105,7 +105,7 @@
 
 如果没装 `agy` 或无法识别构建信息，登录会保留已有的 `userAgent`。也可以手动填写单行 ASCII 字符串；不设置时，扩展按当前系统和架构生成内置默认值。
 
-Cloud Code 请求默认发送 `Accept-Encoding: gzip`，不额外发送 `Accept` 或 `Connection`。OAuth token 请求继续使用运行时的 `fetch`；配置了代理、但旧版 Node 不支持 HTTP Agent 代理配置时，Cloud Code 请求也回退到 `fetch`。
+Cloud Code 请求默认发送 `Accept-Encoding: gzip`，不额外发送 `Accept` 或 `Connection`。OAuth 续期使用同一 HTTP 传输，User-Agent 为 agy 实测的 `Go-http-client/1.1`；授权码交换仍用运行时的 `fetch`。配置了代理、但旧版 Node 不支持 HTTP Agent 代理配置时，该传输回退到 `fetch`。
 
 ---
 

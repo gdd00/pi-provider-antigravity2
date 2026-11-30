@@ -6,6 +6,9 @@
 - Fix agy client discovery on Linux when `bin/agy` is a launcher for the packaged executable.
 - Update generated HTTP User-Agents to the agy 1.5.20 format, with data collection opt-out and an unknown host path.
 - Match agy's default Cloud Code HTTP headers: advertise gzip without adding `Accept` or `Connection`.
+- Derive Cloud Code `request.sessionId` from the cascade ID using agy's signed FNV-1a 64 format instead of a shared constant.
+- Include the CLI trajectory source label on Cloud Code agent requests.
+- Match agy's HTTP/1.1 OAuth refresh headers and reuse a resolved project ID on token renewal.
 
 ## [0.3.0] - 2026-11-23
 

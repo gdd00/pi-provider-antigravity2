@@ -16,10 +16,11 @@ import {
   DEFAULT_USER_AGENT,
   FALLBACK_PROJECT_ID,
   PROVIDER_ID,
+  TOKEN_URL,
 } from "./constants.ts";
 import { fetchAntigravityHttp, fetchCloudCode } from "./http.ts";
 
-export { DEFAULT_ENDPOINT, DEFAULT_USER_AGENT, FALLBACK_PROJECT_ID, PROVIDER_ID };
+export { DEFAULT_ENDPOINT, DEFAULT_USER_AGENT, FALLBACK_PROJECT_ID, PROVIDER_ID, TOKEN_URL };
 
 export interface AntigravityCredentials {
   token: string;
@@ -57,7 +58,6 @@ export class AntigravityAuthError extends Error {
 
 export const REDIRECT_URI = "https://antigravity.google/oauth-callback";
 export const AUTH_URL = "https://accounts.google.com/o/oauth2/auth";
-export const TOKEN_URL = "https://oauth2.googleapis.com/token";
 export const OAUTH_CALLBACK_TIMEOUT_MS = 5 * 60 * 1000;
 
 export const SCOPES = [
@@ -620,8 +620,8 @@ export async function loginAntigravity(
 }
 
 /**
- * Refreshes an Antigravity OAuth access token, normalizing any malformed refresh token
- * prefix and preserving an existing non-fallback project ID if lookup fails.
+ * Refreshes an Antigravity OAuth access token and reuses a resolved project ID.
+ * Legacy credentials without a resolved project still need project discovery.
  */
 export async function refreshAntigravityToken(
   credentials: OAuthCredentials & Pick<OAuthCredentialLike, "agyOAuthClient">,
@@ -647,14 +647,19 @@ export async function refreshAntigravityToken(
   const params = new URLSearchParams({
     client_id: clientId,
     client_secret: clientSecret,
-    refresh_token: normalizedRefresh,
     grant_type: "refresh_token",
+    refresh_token: normalizedRefresh,
   });
 
   const res = await fetchImpl(TOKEN_URL, {
     method: "POST",
-    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    headers: {
+      "Content-Type": "application/x-www-form-urlencoded",
+      "User-Agent": "Go-http-client/1.1",
+      "Accept-Encoding": "gzip",
+    },
     body: params.toString(),
+    redirect: "error",
     signal,
   });
 
@@ -673,18 +678,12 @@ export async function refreshAntigravityToken(
     throw new AntigravityAuthError("Google did not return an OAuth access token.");
   }
 
-  let existingProjectId = FALLBACK_PROJECT_ID;
-  if (credentials.access) {
-    const existing = parseStoredCredentials(credentials.access);
-    if (existing.projectId) {
-      existingProjectId = existing.projectId;
-    }
-  }
-
-  const freshProjectId = await fetchProjectId(
-    tokens.access_token, signal, fetchImpl, resolveOAuthConfigFile(clientOptions),
-  );
-  const projectId = freshProjectId !== FALLBACK_PROJECT_ID ? freshProjectId : existingProjectId;
+  const existingProjectId = credentials.access
+    ? parseStoredCredentials(credentials.access).projectId
+    : FALLBACK_PROJECT_ID;
+  const projectId = existingProjectId !== FALLBACK_PROJECT_ID
+    ? existingProjectId
+    : await fetchProjectId(tokens.access_token, signal, fetchImpl, resolveOAuthConfigFile(clientOptions));
 
   const nextRefresh = tokens.refresh_token
     ? normalizeRefreshToken(tokens.refresh_token)

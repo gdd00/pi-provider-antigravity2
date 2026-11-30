@@ -265,7 +265,15 @@ test("search module formats grounding citations and queries v1internal:generateC
   assert.equal(capturedPath, "v1internal:generateContent");
   assert.equal(capturedBody.model, SEARCH_MODEL);
   assert.equal(capturedBody.requestType, "web_search");
-  assert.match(capturedBody.request.contents[0].parts[0].text, /site:nodejs\.org/);
+  assert.deepEqual(capturedBody.request.contents, [
+    { role: "user", parts: [{ text: "strip types site:nodejs.org" }] },
+  ]);
+  assert.deepEqual(capturedBody.request.tools, [
+    { googleSearch: { enhancedContent: { imageSearch: { maxResultCount: 5 } } } },
+  ]);
+  assert.deepEqual(capturedBody.request.generationConfig, { candidateCount: 1 });
+  assert.equal("sessionId" in capturedBody.request, false);
+  assert.equal("labels" in capturedBody.request, false);
   assert.match(res.formattedOutput, /Result body\[1\]/);
 
   // Tool registration executes cleanly and maps missing auth to a friendly error message.

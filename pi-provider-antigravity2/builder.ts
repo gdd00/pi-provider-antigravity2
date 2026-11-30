@@ -35,7 +35,6 @@ export interface BuildRequestBodyParams {
 }
 
 const BASE64_SIGNATURE_PATTERN = /^[A-Za-z0-9+/_-]+={0,2}$/;
-const DEFAULT_SESSION_ID = "-3750763034362895579";
 
 /**
  * Sentinel sent in `thoughtSignature` for unsigned foreign function calls on Gemini 3+
@@ -271,8 +270,13 @@ function v5Uuid(seed: string): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
-function resolveNumericSessionId(sessionId: string): string {
-  return /^-?\d+$/.test(sessionId) ? sessionId : DEFAULT_SESSION_ID;
+/** agy hashes the cascade UUID text with FNV-1a 64 and formats it as signed decimal. */
+export function hashCascadeSessionId(cascadeId: string): string {
+  let hash = 0xcbf29ce484222325n;
+  for (const byte of Buffer.from(cascadeId, "utf8")) {
+    hash = BigInt.asUintN(64, (hash ^ BigInt(byte)) * 0x100000001b3n);
+  }
+  return BigInt.asIntN(64, hash).toString(10);
 }
 
 function normalizeToolCallId(id: string | undefined): string | undefined {
@@ -633,6 +637,7 @@ export function buildAntigravityRequestBody(params: BuildRequestBodyParams): Rec
     request_id: `${trajectoryId}-${requestIndex}`,
     root_cascade_id: cascadeId,
     trajectory_id: trajectoryId,
+    ...(stripRequestType ? {} : { trajectory_source: "CORTEX_TRAJECTORY_SOURCE_CLI" }),
     used_claude: String(usedClaude),
     used_claude_conservative: String(usedClaude),
     used_non_gemini_model: String(usedNonGemini),
@@ -665,7 +670,7 @@ export function buildAntigravityRequestBody(params: BuildRequestBodyParams): Rec
     maxOutputTokens,
     thinkingConfig: clampClaudeThinkingConfig(plan.thinkingConfig, plan.isClaude, maxOutputTokens),
   };
-  request.sessionId = resolveNumericSessionId(sessionId);
+  request.sessionId = hashCascadeSessionId(cascadeId);
 
   const envelope: Record<string, any> = {
     project: projectId,

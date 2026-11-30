@@ -2,6 +2,7 @@ import * as http from "node:http";
 import * as https from "node:https";
 import { pipeline, Readable } from "node:stream";
 import { createBrotliDecompress, createGunzip, createUnzip } from "node:zlib";
+import { TOKEN_URL } from "./constants.ts";
 
 const supportsProxyEnv = "setGlobalProxyFromEnv" in http;
 
@@ -52,8 +53,8 @@ function hasEnvironmentProxy(): boolean {
   return !!(env.https_proxy || env.HTTPS_PROXY || env.http_proxy || env.HTTP_PROXY);
 }
 
-/** Cloud Code's JSON POST transport. Unlike fetch, it doesn't insert Accept or Connection. */
-async function requestCloudCode(
+/** POST transport that doesn't insert Accept or Connection. */
+async function requestProviderPost(
   input: Parameters<typeof fetch>[0],
   init: Parameters<typeof fetch>[1],
   getAgents: () => ReturnType<typeof createAgents>,
@@ -66,7 +67,7 @@ async function requestCloudCode(
   if (!headers.has("accept-encoding")) headers.set("accept-encoding", "gzip");
   const redirect = init.redirect === "error" ? "error" : "manual";
   if (url.protocol !== "https:" && url.protocol !== "http:") {
-    throw new TypeError("Cloud Code endpoint must use HTTP or HTTPS.");
+    throw new TypeError("Antigravity endpoint must use HTTP or HTTPS.");
   }
   // Older Node versions lack Agent proxyEnv; don't silently bypass a proxy
   // that the host runtime's fetch may be configured to use.
@@ -87,7 +88,7 @@ async function requestCloudCode(
     }, (incoming) => {
       try {
         if (redirect === "error" && [301, 302, 303, 307, 308].includes(incoming.statusCode ?? 0)) {
-          throw new TypeError("Unexpected redirect from Cloud Code endpoint.");
+          throw new TypeError("Unexpected redirect from Antigravity endpoint.");
         }
         resolve(toResponse(incoming));
       } catch (error) {
@@ -97,7 +98,7 @@ async function requestCloudCode(
     });
     req.on("error", (error) => reject(signal?.aborted
       ? signal.reason
-      : new TypeError(`Cloud Code request failed: ${error.message}`, { cause: error })));
+      : new TypeError(`Antigravity HTTP request failed: ${error.message}`, { cause: error })));
     // HTTP/1.1 connections remain reusable without an explicit keep-alive
     // header. Removing it after creating ClientRequest suppresses its default.
     if (!headers.has("connection")) req.removeHeader("connection");
@@ -122,12 +123,15 @@ export function createAntigravityHttpTransport() {
   }
 
   const cloudFetch: typeof fetch = async (input, init) =>
-    requestCloudCode(input, scopedInit(input, init), getAgents);
+    requestProviderPost(input, scopedInit(input, init), getAgents);
   const providerFetch: typeof fetch = async (input, init) => {
     const url = input instanceof URL ? input : URL.parse(input instanceof Request ? input.url : input);
-    return url && /\/v1internal:[^/]+$/.test(url.pathname)
-      ? cloudFetch(input, init)
-      : fetch(input, scopedInit(input, init));
+    if (url && /\/v1internal:[^/]+$/.test(url.pathname)) return cloudFetch(input, init);
+    if (url?.href === TOKEN_URL && init?.method === "POST" && typeof init.body === "string" &&
+        new URLSearchParams(init.body).get("grant_type") === "refresh_token") {
+      return requestProviderPost(input, scopedInit(input, { ...init, redirect: "error" }), getAgents);
+    }
+    return fetch(input, scopedInit(input, init));
   };
 
   function close(): void {

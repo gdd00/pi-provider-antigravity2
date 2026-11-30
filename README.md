@@ -105,7 +105,7 @@ Generated User-Agents include `datacollection_opt_in=false` and `host_path=unkno
 
 If `agy` is missing or its build metadata is unrecognized, login leaves the existing `userAgent` alone. You can set it manually to a single-line ASCII string. If unset, the extension uses the built-in default for your OS and architecture.
 
-By default, Cloud Code requests advertise `Accept-Encoding: gzip` without adding `Accept` or `Connection`. OAuth token calls continue to use the runtime's `fetch`; Cloud Code also falls back to it when a proxy is configured on an older Node runtime without agent-level proxy support.
+By default, Cloud Code requests advertise `Accept-Encoding: gzip` without adding `Accept` or `Connection`. OAuth refresh uses the same HTTP transport, with the `Go-http-client/1.1` User-Agent observed in agy. Authorization-code exchange still uses the runtime's `fetch`. The HTTP transport falls back to `fetch` when a proxy is configured on an older Node runtime without agent-level proxy support.
 
 ---
 

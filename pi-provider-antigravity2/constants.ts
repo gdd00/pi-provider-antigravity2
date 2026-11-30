@@ -4,6 +4,7 @@ export const PROVIDER_API = "antigravity-api";
 
 export const DEFAULT_HOST = "daily-cloudcode-pa.googleapis.com";
 export const DEFAULT_ENDPOINT = `https://${DEFAULT_HOST}`;
+export const TOKEN_URL = "https://oauth2.googleapis.com/token";
 export const FALLBACK_PROJECT_ID = "aicode-consumers";
 
 export const ANTIGRAVITY_CLI_VERSION = "1.5.20";

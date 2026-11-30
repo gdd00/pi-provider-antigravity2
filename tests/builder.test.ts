@@ -5,6 +5,7 @@ import {
   adaptSystemInstructionText,
   buildAntigravityRequestBody,
   convertTools,
+  hashCascadeSessionId,
   SKIP_THOUGHT_SIGNATURE_VALIDATOR,
 } from "../pi-provider-antigravity2/builder.ts";
 import type { ModelPlan } from "../pi-provider-antigravity2/model-catalog.ts";
@@ -118,6 +119,7 @@ test("buildAntigravityRequestBody builds full Gemini xhigh payload without mutat
   assert.equal(body.model, "gemini-4-hydrogen-xhigh");
   assert.equal(body.userAgent, "antigravity");
   assert.equal(body.requestType, "agent");
+  assert.equal(body.request.labels.trajectory_source, "CORTEX_TRAJECTORY_SOURCE_CLI");
   assert.deepEqual(body.request.generationConfig, {
     maxOutputTokens: 262144,
     thinkingConfig: { includeThoughts: true, thinkingLevel: 100 },
@@ -136,6 +138,44 @@ test("buildAntigravityRequestBody builds full Gemini xhigh payload without mutat
   assert.equal(decl.parameters.additionalProperties, undefined);
   assert.equal(decl.parameters.properties.path.type, "string");
   assert.deepEqual(decl.parameters.properties.mode, { enum: ["text"] });
+});
+
+test("hashCascadeSessionId matches positive and negative agy wire IDs", () => {
+  assert.equal(hashCascadeSessionId("c0162a02-921c-4183-b375-4f9c7872ecd2"), "3780294740292212530");
+  assert.equal(hashCascadeSessionId("3ba76211-f2c2-404a-b7d1-d0264f503573"), "-1778126626221067461");
+});
+
+test("wire session ID follows the emitted cascade across turns and differs for a new Pi session", () => {
+  const plan: ModelPlan = {
+    runtimeModelId: "gemini-3.8-flash-low",
+    modelEnum: "MODEL_PLACEHOLDER_FLASH_LOW",
+    thinkingConfig: { includeThoughts: true, thinkingLevel: "LOW" },
+    isNonGemini: false,
+    isClaude: false,
+  };
+  const firstMessage = { role: "user", content: "First question", timestamp: 1 };
+  const request = (sessionId: string, followUp = false) => buildAntigravityRequestBody({
+    projectId: "proj-session-test",
+    plan,
+    sessionId,
+    trajectoryId: followUp ? "replacement-trajectory" : undefined,
+    context: { messages: followUp ? [firstMessage, { role: "user", content: "Follow-up", timestamp: 2 }] : [firstMessage] },
+  }).request;
+
+  const sessionA = "01a22ce5-c9de-724d-b047-42060a8489f7";
+  const sessionB = "01a22ce5-cc5a-7565-a0a7-0c59b9f28875";
+  const first = request(sessionA);
+  const next = request(sessionA, true);
+  const another = request(sessionB);
+
+  assert.equal(next.labels.cascade_id, first.labels.cascade_id);
+  assert.notEqual(next.labels.trajectory_id, first.labels.trajectory_id);
+  assert.equal(next.sessionId, first.sessionId);
+  assert.notEqual(another.labels.cascade_id, first.labels.cascade_id);
+  assert.notEqual(another.sessionId, first.sessionId);
+  for (const body of [first, next, another]) {
+    assert.equal(body.sessionId, hashCascadeSessionId(body.labels.cascade_id));
+  }
 });
 
 test("buildAntigravityRequestBody supports stripRequestType and keeps Claude thinkingBudget < maxOutputTokens", () => {
@@ -162,6 +202,7 @@ test("buildAntigravityRequestBody supports stripRequestType and keeps Claude thi
   });
 
   assert.equal("requestType" in body, false);
+  assert.equal("trajectory_source" in body.request.labels, false);
   assert.equal(body.userAgent, "antigravity");
   assert.equal(body.request.labels.used_claude, "true");
   assert.equal(body.request.labels.used_non_gemini_model, "true");
