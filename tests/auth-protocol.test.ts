@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import test from "node:test";
-import { extractAgyBuild, extractAgyLoginClientId } from "../pi-provider-antigravity2/agy.ts";
+import { extractAgyBuild, extractAgyLoginClientId, extractPackagedAgyTarget } from "../pi-provider-antigravity2/agy.ts";
 import {
   AntigravityAuthError,
   extractClientIdFromInput,
@@ -25,8 +25,6 @@ import {
 
 const TEST_CLIENT_OPTIONS = { clientId: "test-oauth-client-id", clientSecret: "test-oauth-client-secret" };
 import {
-  ANTIGRAVITY_CLI_CL,
-  ANTIGRAVITY_CLI_VERSION,
   buildAntigravityUserAgent,
   DEFAULT_USER_AGENT,
   FALLBACK_PROJECT_ID,
@@ -37,26 +35,24 @@ import {
   createAntigravityClient,
 } from "../pi-provider-antigravity2/protocol.ts";
 
-test("buildAntigravityUserAgent matches v1.5.7 format across platforms and arches", () => {
-  assert.equal(
-    buildAntigravityUserAgent("linux", "x64"),
-    `antigravity/cli/${ANTIGRAVITY_CLI_VERSION} (aidev_client; os_type=linux; arch=amd64; cl=${ANTIGRAVITY_CLI_CL}; auth_method=consumer)`,
-  );
-  assert.equal(
-    buildAntigravityUserAgent("darwin", "arm64"),
-    `antigravity/cli/${ANTIGRAVITY_CLI_VERSION} (aidev_client; os_type=darwin; arch=arm64; cl=${ANTIGRAVITY_CLI_CL}; auth_method=consumer)`,
-  );
-  assert.equal(
-    buildAntigravityUserAgent("win32", "x64"),
-    `antigravity/cli/${ANTIGRAVITY_CLI_VERSION} (aidev_client; os_type=windows; arch=amd64; cl=${ANTIGRAVITY_CLI_CL}; auth_method=consumer)`,
-  );
+test("buildAntigravityUserAgent matches the agy 1.5.20 format across platforms and arches", () => {
+  for (const [platform, arch, osType, wireArch] of [
+    ["linux", "x64", "linux", "amd64"],
+    ["darwin", "arm64", "darwin", "arm64"],
+    ["win32", "x64", "windows", "amd64"],
+  ]) {
+    assert.equal(
+      buildAntigravityUserAgent(platform, arch),
+      `antigravity/cli/1.5.20 (aidev_client; os_type=${osType}; arch=${wireArch}; cl=1031873201; auth_method=consumer; datacollection_opt_in=false; host_path=unknown/unknown)`,
+    );
+  }
 });
 
 test("buildAntigravityHeaders and protocol client never force a manual Host header", async () => {
   const headers = buildAntigravityHeaders("tok-123");
   assert.equal(headers.Authorization, "Bearer tok-123");
   assert.equal(headers["Content-Type"], "application/json");
-  assert.match(headers["User-Agent"], /^antigravity\/cli\/1\.5\.7 /);
+  assert.equal(headers["User-Agent"], DEFAULT_USER_AGENT);
   assert.equal("Host" in headers, false);
   assert.equal("host" in headers, false);
 
@@ -686,6 +682,75 @@ test("sync-client updates local agy settings but protects an existing login if t
     ["authorization_code", "probe", clientId, secret],
     ...Array.from({ length: 3 }, () => ["authorization_code", "probe", newId, newSecret]),
   ]);
+});
+
+test("sync-client reads the packaged agy executable but runs login through its launcher", {
+  skip: process.platform !== "linux",
+}, async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ag2-sync-launcher-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const configFile = path.join(dir, "pi-provider-antigravity.json");
+  const launcher = path.join(dir, "bin", "agy");
+  const linkedLauncher = path.join(dir, "agy");
+  const executable = path.join(dir, "lib", "antigravity-cli", "agy");
+  fs.mkdirSync(path.dirname(launcher), { recursive: true });
+  fs.mkdirSync(path.dirname(executable), { recursive: true });
+  fs.symlinkSync(launcher, linkedLauncher);
+
+  const clientId = "11111-packaged.apps.googleusercontent.com";
+  const clientSecret = "GOCSPX-" + "A".repeat(28);
+  const version = "1.5.20";
+  const cl = "1031873201";
+  const currentUserAgent = buildAntigravityUserAgent(process.platform, process.arch, { version, cl });
+  const oldUserAgent = currentUserAgent.replace(/; datacollection_opt_in=false; host_path=unknown\/unknown\)$/, ")");
+  fs.writeFileSync(configFile, JSON.stringify({ userAgent: oldUserAgent }));
+  fs.writeFileSync(launcher, [
+    "#!/bin/sh",
+    "export AGY_CLI_DISABLE_AUTO_UPDATE=1",
+    `exec ${executable} "$@"`,
+    "",
+  ].join("\n"), { mode: 0o700 });
+  fs.writeFileSync(executable, [
+    "#!/bin/sh",
+    '[ "$AGY_CLI_DISABLE_AUTO_UPDATE" = 1 ] || exit 2',
+    '[ "$*" = "acp --login --disable-telemetry" ] || exit 2',
+    `printf '%s\\n' '${agyLoginUrl(clientId)}'`,
+    "exit 1",
+    `# ${clientSecret}`,
+    `# ${agyStamp(version, cl)}`,
+    "",
+  ].join("\n"), { mode: 0o700 });
+
+  const sync = () => syncAntigravityClient(undefined, async (url, init) => {
+    assert.equal(String(url), "https://oauth2.googleapis.com/token");
+    const form = new URLSearchParams(String(init?.body));
+    assert.equal(form.get("client_id"), clientId);
+    assert.equal(form.get("client_secret"), clientSecret);
+    return Response.json({ error: "invalid_grant" }, { status: 400 });
+  }, { env: {}, configFile, agyPaths: [linkedLauncher] });
+
+  assert.deepEqual(await sync(), { oauth: "updated", userAgent: "updated" });
+  const saved = {
+    oauthClientId: clientId,
+    oauthClientSecret: clientSecret,
+    userAgent: currentUserAgent,
+  };
+  assert.deepEqual(JSON.parse(fs.readFileSync(configFile, "utf8")), saved);
+  assert.deepEqual(await sync(), { oauth: "unchanged", userAgent: "unchanged" });
+
+  fs.unlinkSync(executable);
+  await assert.rejects(sync(), /No readable local agy binary found/);
+  assert.deepEqual(JSON.parse(fs.readFileSync(configFile, "utf8")), saved);
+});
+
+test("packaged agy launcher parsing rejects other targets and extra shell commands", () => {
+  if (process.platform !== "linux") return;
+  const launcher = "/usr/bin/agy";
+  const exec = 'exec /usr/lib/antigravity-cli/agy "$@"';
+  assert.equal(extractPackagedAgyTarget(launcher, Buffer.from(`#!/bin/sh\n${exec}\n`)),
+    "/usr/lib/antigravity-cli/agy");
+  assert.equal(extractPackagedAgyTarget(launcher, Buffer.from('#!/bin/sh\nexec /tmp/agy "$@"\n')), undefined);
+  assert.equal(extractPackagedAgyTarget(launcher, Buffer.from(`#!/bin/sh\ntrue\n${exec}\n`)), undefined);
 });
 
 test("sync-client reports a missing agy without creating config", async (t) => {

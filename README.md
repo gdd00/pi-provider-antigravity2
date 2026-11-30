@@ -101,6 +101,8 @@ Every time you run `/login antigravity`:
 
 `/login antigravity` reads the version and build changelist (`cl`) from the local `agy` binary on disk; this step doesn't run `agy`. If both are recognized, it saves the resulting HTTP `userAgent` under the top level of `$PI_CODING_AGENT_DIR/pi-provider-antigravity.json` (default `~/.pi/agent/pi-provider-antigravity.json`). This also runs when OAuth client credentials are already configured; rerun login after upgrading `agy` to refresh the value.
 
+Generated User-Agents include `datacollection_opt_in=false` and `host_path=unknown/unknown`; this header does not include your local path. Run `/antigravity sync-client` to regenerate a saved value without logging in again.
+
 If `agy` is missing or its build metadata is unrecognized, login leaves the existing `userAgent` alone. You can set it manually to a single-line ASCII string. If unset, the extension uses the built-in default for your OS and architecture.
 
 ---

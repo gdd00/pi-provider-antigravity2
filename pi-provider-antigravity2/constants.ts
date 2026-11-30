@@ -6,8 +6,8 @@ export const DEFAULT_HOST = "daily-cloudcode-pa.googleapis.com";
 export const DEFAULT_ENDPOINT = `https://${DEFAULT_HOST}`;
 export const FALLBACK_PROJECT_ID = "aicode-consumers";
 
-export const ANTIGRAVITY_CLI_VERSION = "1.5.7";
-export const ANTIGRAVITY_CLI_CL = "1019769835";
+export const ANTIGRAVITY_CLI_VERSION = "1.5.20";
+export const ANTIGRAVITY_CLI_CL = "1031873201";
 export const ANTIGRAVITY_USER_AGENT_TAG = "antigravity";
 
 const OS_TYPE_MAP: Record<string, string> = {
@@ -31,7 +31,7 @@ export function buildAntigravityUserAgent(
 ): string {
   const osType = OS_TYPE_MAP[platform] ?? (platform || "linux");
   const mappedArch = ARCH_MAP[arch] ?? (arch || "amd64");
-  return `antigravity/cli/${build.version} (aidev_client; os_type=${osType}; arch=${mappedArch}; cl=${build.cl}; auth_method=consumer)`;
+  return `antigravity/cli/${build.version} (aidev_client; os_type=${osType}; arch=${mappedArch}; cl=${build.cl}; auth_method=consumer; datacollection_opt_in=false; host_path=unknown/unknown)`;
 }
 
 export const DEFAULT_USER_AGENT = buildAntigravityUserAgent();

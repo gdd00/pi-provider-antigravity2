@@ -7,6 +7,17 @@ const VERSION_MARKERS = ["CORE\0", "LINUX\0"];
 const VERSION_LINE = /^(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?)\r?\n/;
 const CHANGE_MARKER = "changelist ";
 const CHANGE_STAMP = /^(\d+) with baseline \d+ in a mint client based on \/\/depot\/google3\x00/;
+const PACKAGE_LAUNCHER = /^#!\/bin\/sh\n(?:export AGY_CLI_DISABLE_AUTO_UPDATE=1\n)?exec ("?)(\/[A-Za-z0-9_./+-]+)\1 "\$@"\n?$/;
+
+/** Recognize the Linux package's bin/agy launcher, not arbitrary shell scripts. */
+export function extractPackagedAgyTarget(launcherPath: string, bytes: Buffer): string | undefined {
+  if (bytes.length > 1024) return undefined;
+  const binDir = path.dirname(launcherPath);
+  if (path.basename(binDir) !== "bin" || path.basename(launcherPath) !== "agy") return undefined;
+
+  const expected = path.join(path.dirname(binDir), "lib", "antigravity-cli", "agy");
+  return PACKAGE_LAUNCHER.exec(bytes.toString("utf8"))?.[2] === expected ? expected : undefined;
+}
 
 function findUniqueStamp(
   bytes: Buffer,

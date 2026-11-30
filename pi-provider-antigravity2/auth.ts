@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { OAuthCredentials, OAuthLoginCallbacks } from "@earendil-works/pi-ai";
-import { detectAgyLoginClientId, extractAgyBuild } from "./agy.ts";
+import { detectAgyLoginClientId, extractAgyBuild, extractPackagedAgyTarget } from "./agy.ts";
 import {
   defaultConfigFile,
   loadProviderConfig,
@@ -186,10 +186,18 @@ async function readFirstExistingAgyBinary(
   for (const candidate of paths) {
     signal?.throwIfAborted();
     try {
-      const stat = await fs.promises.stat(candidate);
-      if (stat.isFile() && stat.size > 0) {
-        return { file: candidate, bytes: await fs.promises.readFile(candidate, { signal }) };
-      }
+      const resolved = await fs.promises.realpath(candidate);
+      const stat = await fs.promises.stat(resolved);
+      if (!stat.isFile() || stat.size === 0) continue;
+
+      const bytes = await fs.promises.readFile(resolved, { signal });
+      const target = process.platform === "linux" ? extractPackagedAgyTarget(resolved, bytes) : undefined;
+      if (!target) return { file: candidate, bytes };
+
+      const targetStat = await fs.promises.stat(target);
+      if (!targetStat.isFile() || targetStat.size === 0) continue;
+      // Keep launching through the wrapper so its environment settings apply.
+      return { file: candidate, bytes: await fs.promises.readFile(target, { signal }) };
     } catch {
       signal?.throwIfAborted();
       // Ignore missing or unreadable candidate paths.

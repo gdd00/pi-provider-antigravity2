@@ -101,6 +101,8 @@
 
 `/login antigravity` 会尝试从本机 `agy` 二进制读取版本和构建号（`cl`）；此步骤不启动 `agy`。两项都识别成功后，扩展会将 HTTP `userAgent` 写入 `$PI_CODING_AGENT_DIR/pi-provider-antigravity.json`（默认 `~/.pi/agent/pi-provider-antigravity.json`）的顶层。OAuth 客户端凭据已配置时也会检查；升级 `agy` 后再次登录即可更新。
 
+生成的 User-Agent 包含 `datacollection_opt_in=false` 和 `host_path=unknown/unknown`；这个请求头不包含本地路径。执行 `/antigravity sync-client` 可重新生成已保存的值，无需重新登录。
+
 如果没装 `agy` 或无法识别构建信息，登录会保留已有的 `userAgent`。也可以手动填写单行 ASCII 字符串；不设置时，扩展按当前系统和架构生成内置默认值。
 
 ---

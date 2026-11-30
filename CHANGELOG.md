@@ -3,6 +3,8 @@
 ## Unreleased
 
 - Move the 90-second idle policy to the optional `pi-provider-afk` extension. Antigravity still cancels its own requests when the policy applies.
+- Fix agy client discovery on Linux when `bin/agy` is a launcher for the packaged executable.
+- Update generated HTTP User-Agents to the agy 1.5.20 format, with data collection opt-out and an unknown host path.
 
 ## [0.3.0] - 2026-11-23
 
