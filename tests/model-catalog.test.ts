@@ -207,7 +207,7 @@ test("parseAvailableModels filters internal/disabled models and builds public ti
 });
 
 test("resolveThinkingConfig maps 1/2/3 to LOW/MEDIUM/HIGH and preserves numeric levels > 3", () => {
-  const catalog = createModelCatalog();
+  const catalog = createModelCatalog({ client: createAntigravityClient() });
   catalog.record(LIVE_CATALOG_FIXTURE);
   const snapshot = catalog.generation().snapshot;
 
@@ -293,7 +293,7 @@ test("only explicit catalog refresh requests models; cache restores thinking and
 });
 
 test("catalog ignores invalid search IDs and accepts snapshots from before search discovery", () => {
-  const catalog = createModelCatalog();
+  const catalog = createModelCatalog({ client: createAntigravityClient() });
   catalog.restore({ modelEnums: {}, runtimeIds: ["chat-model"], thinking: {} });
   assert.equal(catalog.getWebSearchModelId(), undefined);
   catalog.record({

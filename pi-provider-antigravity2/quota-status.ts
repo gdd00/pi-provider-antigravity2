@@ -1,49 +1,52 @@
 import type {
   ExtensionAPI,
   ExtensionCommandContext,
-  ExtensionContext,
   Theme,
 } from "@earendil-works/pi-coding-agent";
 import { resolveCredentials } from "./auth.ts";
+import { PROVIDER_ID } from "./constants.ts";
 import {
-  ANSI_FG_RESET,
-  defaultConfigFile,
   loadProviderConfig,
   loadSubsystemState,
   saveSubsystemState,
-} from "./config.ts";
+} from "./json-store.ts";
 import { getModelProfile, type QuotaPoolKind } from "./model-identity.ts";
-import {
-  type AntigravityClient,
-  defaultAntigravityClient,
-  PROVIDER_ID,
-} from "./protocol.ts";
+import { ANSI_FG_RESET, defaultConfigFile } from "./paths.ts";
+import type {
+  AntigravityClient,
+  QuotaBucket,
+  QuotaColorStyle,
+  QuotaColorTone,
+  QuotaColorizer,
+  QuotaFooterMode,
+  QuotaGroup,
+  QuotaState,
+  QuotaStatus,
+  QuotaStatusCtx,
+  QuotaStatusStore,
+  QuotaSummary,
+  QuotaWindowFractionPair,
+  RefreshOptions,
+  SettingsFieldDef,
+} from "./ports.ts";
 import {
   normalizeQuotaFooter,
   QUOTA_FOOTER_NOTES,
-  type QuotaFooterMode,
+  QUOTA_FOOTER_OPTIONS,
   resolveQuotaFooter,
 } from "./settings.ts";
 
-export interface QuotaBucket {
-  bucketId: string;
-  displayName: string;
-  window?: string;
-  resetTime?: string;
-  description?: string;
-  remainingFraction: number;
-}
-
-export interface QuotaGroup {
-  displayName: string;
-  description?: string;
-  buckets: QuotaBucket[];
-}
-
-export interface QuotaSummary {
-  groups: QuotaGroup[];
-  description?: string;
-}
+export type {
+  QuotaBucket,
+  QuotaColorStyle,
+  QuotaGroup,
+  QuotaState,
+  QuotaStatus,
+  QuotaStatusCtx,
+  QuotaStatusStore,
+  QuotaSummary,
+  RefreshOptions,
+};
 
 type QuotaWindowKind = "5h" | "weekly" | "other";
 
@@ -64,60 +67,14 @@ export const QUOTA_STATUS_KEY = "pi-provider-antigravity-footer-usage";
 const QUOTA_REFRESH_INTERVAL_MS = 5 * 60 * 1000;
 const MAX_OBSERVATION_AGE_MS = 60 * 60 * 1000;
 
-interface WindowFractionPair {
-  "5h": number;
-  weekly: number;
-}
-
-type QuotaColorTone = "error" | "warning" | "dim";
-type QuotaColorizer = (tone: QuotaColorTone, text: string) => string;
-export type QuotaColorStyle =
-  | { fg: (tone: QuotaColorTone, text: string) => string }
-  | QuotaColorizer;
-
-export interface QuotaState {
-  [key: string]: unknown;
-}
-
-export interface QuotaStatusStore {
-  loadMode: () => QuotaFooterMode;
-  loadQuotaState: () => QuotaState | undefined;
-  saveQuotaState: (state: {
-    weeklyTo5hRatio: number;
-    previousObservation: Record<string, WindowFractionPair>;
-    updatedAt: number;
-  }) => boolean;
-}
-
-export interface RefreshOptions {
-  force?: boolean;
-  ignoreMode?: boolean;
-  signal?: AbortSignal;
-}
-
-export type QuotaStatusCtx = Pick<ExtensionContext, "ui" | "modelRegistry" | "model">;
+type WindowFractionPair = QuotaWindowFractionPair;
 
 export interface QuotaStatusDeps {
+  client: AntigravityClient;
   store?: QuotaStatusStore;
   configFile?: string;
   fetchQuotaSummary?: (token: string, signal?: AbortSignal) => Promise<any>;
-  client?: AntigravityClient;
   now?: () => number;
-}
-
-export interface QuotaStatus {
-  bind(pi: ExtensionAPI, requestSignal?: () => AbortSignal): void;
-  formatUsage(ctx: ExtensionCommandContext & { signal?: AbortSignal }): Promise<string>;
-  inspectUsage(ctx: QuotaStatusCtx & { signal?: AbortSignal }): Promise<string>;
-  mode(): QuotaFooterMode;
-  refresh(ctx: QuotaStatusCtx, opts?: RefreshOptions): Promise<QuotaSummary | undefined>;
-  paint(ctx: QuotaStatusCtx): void;
-  ensurePreview(ctx: QuotaStatusCtx): Promise<QuotaSummary | undefined>;
-  previewFooter(
-    modelId: string | undefined,
-    mode: string,
-    style?: QuotaColorStyle,
-  ): string | undefined;
 }
 
 function classifyQuotaWindow(bucket: QuotaBucket): QuotaWindowKind {
@@ -420,23 +377,11 @@ export class QuotaStatusCoordinator implements QuotaStatus {
   private readonly client: AntigravityClient;
   private readonly nowFn: () => number;
 
-  constructor(depsOrStoreOrFile?: QuotaStatusDeps | string | QuotaStatusStore) {
-    if (typeof depsOrStoreOrFile === "string" || !depsOrStoreOrFile) {
-      this.store = fileQuotaStatusStore(depsOrStoreOrFile || defaultConfigFile());
-      this.client = defaultAntigravityClient;
-      this.nowFn = Date.now;
-    } else if ("loadMode" in depsOrStoreOrFile) {
-      this.store = depsOrStoreOrFile;
-      this.client = defaultAntigravityClient;
-      this.nowFn = Date.now;
-    } else {
-      this.store =
-        depsOrStoreOrFile.store ??
-        fileQuotaStatusStore(depsOrStoreOrFile.configFile || defaultConfigFile());
-      this.fetchSummaryOverride = depsOrStoreOrFile.fetchQuotaSummary;
-      this.client = depsOrStoreOrFile.client ?? defaultAntigravityClient;
-      this.nowFn = depsOrStoreOrFile.now ?? Date.now;
-    }
+  constructor(deps: QuotaStatusDeps) {
+    this.store = deps.store ?? fileQuotaStatusStore(deps.configFile || defaultConfigFile());
+    this.fetchSummaryOverride = deps.fetchQuotaSummary;
+    this.client = deps.client;
+    this.nowFn = deps.now ?? Date.now;
     this.weeklyTo5hRatio = DEFAULT_WEEKLY_TO_5H_RATIO;
     this.loadPersisted();
   }
@@ -614,8 +559,51 @@ export class QuotaStatusCoordinator implements QuotaStatus {
 /**
  * Creates a QuotaStatus coordinator instance.
  */
-export function createQuotaStatus(
-  deps?: QuotaStatusDeps | string | QuotaStatusStore,
-): QuotaStatus {
+export function createQuotaStatus(deps: QuotaStatusDeps): QuotaStatus {
   return new QuotaStatusCoordinator(deps);
+}
+
+const QUOTA_PREVIEW_LOADING = "loading…";
+const QUOTA_PREVIEW_LOGGED_OUT = "log in to preview (/login antigravity)";
+
+/**
+ * Creates the SettingsFieldDef for the quota footer display setting.
+ */
+export function createQuotaFooterField(quotaStatus?: QuotaStatus): SettingsFieldDef {
+  let pending: string | undefined;
+  return {
+    key: "quotaFooter",
+    label: "Quota footer",
+    description: "Show remaining quota in Pi's status footer",
+    options: QUOTA_FOOTER_OPTIONS,
+    defaultValue: "off",
+    optionNotes: QUOTA_FOOTER_NOTES,
+    renderPreview: quotaStatus
+      ? (mode, ctx, theme) => {
+          if (mode === "off") return "hidden";
+          const activeTheme = theme || (ctx.ui as { theme?: Theme })?.theme;
+          return quotaStatus.previewFooter(ctx.model?.id, mode, activeTheme) ?? pending;
+        }
+      : undefined,
+    prepare: quotaStatus
+      ? async (ctx) => {
+          let loggedIn = true;
+          pending = QUOTA_PREVIEW_LOADING;
+          try {
+            loggedIn = (await resolveCredentials(ctx)) !== null;
+            if (loggedIn) await quotaStatus.ensurePreview(ctx);
+          } finally {
+            pending = loggedIn ? undefined : QUOTA_PREVIEW_LOGGED_OUT;
+          }
+        }
+      : undefined,
+    onChange: quotaStatus
+      ? async (ctx) => {
+          if (quotaStatus.mode() !== "off") {
+            await quotaStatus.refresh(ctx, { ignoreMode: true });
+          }
+          quotaStatus.paint(ctx);
+        }
+      : undefined,
+  };
 }

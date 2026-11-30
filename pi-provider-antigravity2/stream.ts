@@ -13,33 +13,35 @@ import {
   parseStoredCredentials,
   refreshAntigravityToken,
   requireCredentials,
-  type CredentialSource,
 } from "./auth.ts";
 import { buildAntigravityRequestBody, type ContextHelpers } from "./builder.ts";
 import { DEFAULT_ENDPOINT } from "./constants.ts";
-import { type ModelCatalog } from "./model-catalog.ts";
-import { resolveEffectivePromptsConfig, type PromptsFileConfig } from "./prompts.ts";
-import {
-  type AntigravityClient,
-  AntigravityHttpError,
-  defaultAntigravityClient,
-} from "./protocol.ts";
+import type {
+  AntigravityClient,
+  BuiltInPromptsBundle,
+  CredentialSource,
+  ModelCatalog,
+  PromptsFileConfig,
+  UnsignedToolCallsMode,
+  WafRecoveryState,
+} from "./ports.ts";
+import { getDefaultPromptsBundle } from "./prompts-bundle.ts";
+import { resolveEffectivePromptsConfig } from "./prompts-sync.ts";
+import { AntigravityHttpError } from "./protocol.ts";
+import { resolveUnsignedToolCalls } from "./settings.ts";
 import {
   consumeSseStream,
   createStreamParserState,
   hasAnswerContent,
   type StreamDeliveryEvent,
 } from "./sse.ts";
-import { resolveUnsignedToolCalls, type UnsignedToolCallsMode } from "./settings.ts";
 import {
   WAF_SAFE_FALLBACK_SYSTEM_PROMPT,
   applyEmergencyPiSanitization,
-  getCachedWafBlockedSnippets,
+  createWafRecoveryState,
   isolateBlockedSystemInstruction,
   readSystemInstructionText,
-  recordWafBlockedSnippet,
   removeBlockedSnippetsFromText,
-  warnWafAutoRemediationOnce,
   withSystemInstructionText,
   type ProbeOutcome,
 } from "./waf-recovery.ts";
@@ -74,6 +76,8 @@ export interface StreamRetryPolicy {
   readUnsignedToolCalls?: () => UnsignedToolCallsMode;
   promptsConfig?: PromptsFileConfig;
   promptsFile?: string;
+  promptsBundle?: BuiltInPromptsBundle;
+  wafState?: WafRecoveryState;
 }
 
 export interface ErrorDelayInfo {
@@ -367,8 +371,7 @@ export function inspectAntigravityError(
 
 /**
  * Returns true if the error is an instant synthetic `429 RESOURCE_EXHAUSTED`
- * (lacking any Retry-After header or JSON reset/retry delay), which Antigravity's
- * proxy WAF returns for blocked `systemInstruction` or `requestType` payloads.
+ * from Antigravity's proxy WAF (no Retry-After header and no quotaResetDelay/retryDelay).
  */
 export function isSyntheticWaf429(err: unknown, nowFn: () => number = Date.now): boolean {
   const info = inspectAntigravityError(err, nowFn);
@@ -381,8 +384,7 @@ export function isSyntheticWaf429(err: unknown, nowFn: () => number = Date.now):
 }
 
 /**
- * Returns true if the error is an instant synthetic `429 RESOURCE_EXHAUSTED` triggered
- * by `requestType === "agent"` (lacking any Retry-After header or JSON reset/retry delay).
+ * Returns true if the error is a synthetic WAF 429 on an `requestType: "agent"` payload.
  */
 export function isSyntheticAgent429(
   err: unknown,
@@ -402,15 +404,36 @@ async function closeStreamResultQuietly(res: {
   await res.response?.body?.cancel?.().catch(() => {});
 }
 
-function applyOutboundWafTransforms(
+interface WafPlanState {
+  stripRequestType: boolean;
+  strippedFallbackUsed: boolean;
+  emergencySanitizeSystem: boolean;
+  wafIsolationUsed: boolean;
+  isolatedSanitizedSystemText?: string;
+}
+
+/**
+ * Applies active WAF mitigations (stripRequestType, cached blocked snippets,
+ * emergency sanitization, or isolated systemInstruction text) to an outbound body.
+ */
+function applyWafPlan(
   body: Record<string, any>,
-  options: { emergencySanitizeSystem: boolean; isolatedSanitizedSystemText?: string },
+  planState: WafPlanState,
+  wafState: WafRecoveryState,
+  promptsBundle: BuiltInPromptsBundle,
 ): Record<string, any> {
-  const rawSystemText = readSystemInstructionText(body);
-  if (!rawSystemText) return body;
+  let nextBody = body;
+  if (planState.stripRequestType && nextBody && "requestType" in nextBody) {
+    const cloned = { ...nextBody };
+    delete cloned.requestType;
+    nextBody = cloned;
+  }
+
+  const rawSystemText = readSystemInstructionText(nextBody);
+  if (!rawSystemText) return nextBody;
 
   let nextSystemText = rawSystemText;
-  const cachedSnippets = getCachedWafBlockedSnippets();
+  const cachedSnippets = wafState.getCachedBlockedSnippets();
   if (cachedSnippets.length > 0) {
     const afterCache = removeBlockedSnippetsFromText(nextSystemText, cachedSnippets);
     if (afterCache !== nextSystemText) {
@@ -418,16 +441,16 @@ function applyOutboundWafTransforms(
     }
   }
 
-  if (options.emergencySanitizeSystem) {
-    nextSystemText = applyEmergencyPiSanitization(nextSystemText);
+  if (planState.emergencySanitizeSystem) {
+    nextSystemText = applyEmergencyPiSanitization(nextSystemText, promptsBundle);
   }
 
-  if (options.isolatedSanitizedSystemText !== undefined) {
-    nextSystemText = options.isolatedSanitizedSystemText;
+  if (planState.isolatedSanitizedSystemText !== undefined) {
+    nextSystemText = planState.isolatedSanitizedSystemText;
   }
 
-  if (nextSystemText === rawSystemText) return body;
-  return withSystemInstructionText(body, nextSystemText);
+  if (nextSystemText === rawSystemText) return nextBody;
+  return withSystemInstructionText(nextBody, nextSystemText);
 }
 
 /**
@@ -557,7 +580,10 @@ function packRecoveredCredentials(
   return undefined;
 }
 
-async function tryRecoverUnauthorized(
+/**
+ * Attempts single-shot recovery from HTTP 401 via `onUnauthorized` or OAuth refresh.
+ */
+async function recovery401(
   err: unknown,
   model: Model<any>,
   options: AntigravityStreamOptions | undefined,
@@ -593,6 +619,372 @@ async function tryRecoverUnauthorized(
 }
 
 /**
+ * Evaluates bounded retry backoff for rate-limit and transient network failures.
+ */
+async function backoff(
+  err: unknown,
+  state: { transientAttempts: number; strippedFallbackUsed: boolean },
+  policy: {
+    maxRetries: number;
+    baseDelayMs: number;
+    maxRetryDelayMs: number;
+    sleep: (ms: number, signal?: AbortSignal) => Promise<void>;
+    nowFn: () => number;
+  },
+  signal?: AbortSignal,
+): Promise<boolean> {
+  const info = inspectAntigravityError(err, policy.nowFn);
+  if (
+    info.status === 429 &&
+    state.strippedFallbackUsed &&
+    !info.hasRetryHeader &&
+    !info.hasPayloadDelay
+  ) {
+    return false;
+  }
+
+  const isRetryableStatus =
+    info.status !== undefined && RETRYABLE_HTTP_STATUSES.has(info.status);
+  if (
+    !(isRetryableStatus || isTransientNetworkError(err)) ||
+    state.transientAttempts >= policy.maxRetries
+  ) {
+    return false;
+  }
+
+  const delayMs =
+    info.retryDelayMs !== undefined
+      ? info.retryDelayMs
+      : Math.min(policy.maxRetryDelayMs, policy.baseDelayMs * 2 ** state.transientAttempts);
+
+  if (delayMs > policy.maxRetryDelayMs) {
+    return false;
+  }
+
+  state.transientAttempts += 1;
+  await policy.sleep(delayMs, signal);
+  return true;
+}
+
+async function tryRecoverWaf429(params: {
+  err: unknown;
+  requestBody: Record<string, any>;
+  projectId: string;
+  wafPlan: WafPlanState;
+  wafState: WafRecoveryState;
+  promptsBundle: BuiltInPromptsBundle;
+  maxWafProbes?: number;
+  nowFn: () => number;
+  runProbe: (probeBody: Record<string, any>, projectId: string) => Promise<ProbeOutcome>;
+}): Promise<boolean> {
+  const { err, requestBody, projectId, wafPlan, wafState, promptsBundle, nowFn } = params;
+  if (!isSyntheticWaf429(err, nowFn)) return false;
+
+  if (!wafPlan.strippedFallbackUsed) {
+    const hadRequestType = requestBody?.requestType === "agent";
+    const currentSys = readSystemInstructionText(requestBody);
+    const sanitizedSys = currentSys
+      ? applyEmergencyPiSanitization(currentSys, promptsBundle)
+      : currentSys;
+    wafPlan.stripRequestType = true;
+    wafPlan.emergencySanitizeSystem = true;
+    wafPlan.strippedFallbackUsed = true;
+    if (hadRequestType || sanitizedSys !== currentSys) {
+      return true;
+    }
+  }
+
+  if (!wafPlan.wafIsolationUsed) {
+    wafPlan.wafIsolationUsed = true;
+    const currentSys = readSystemInstructionText(requestBody);
+    if (
+      currentSys.trim() &&
+      currentSys.trim() !== WAF_SAFE_FALLBACK_SYSTEM_PROMPT &&
+      (params.maxWafProbes === undefined || params.maxWafProbes > 0)
+    ) {
+      const recovery = await isolateBlockedSystemInstruction({
+        body: requestBody,
+        maxProbes: params.maxWafProbes,
+        runProbe: (probeBody) => params.runProbe(probeBody, projectId),
+      });
+      if (recovery.status === "recovered") {
+        for (const snippet of recovery.blockedSnippets) {
+          wafState.recordBlockedSnippet(snippet);
+        }
+        wafState.warnAutoRemediationOnce(recovery.blockedSnippets);
+        wafPlan.isolatedSanitizedSystemText = recovery.sanitizedText;
+        wafPlan.stripRequestType = true;
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
+interface RequestLoopParams {
+  model: Model<any>;
+  context: TranscriptContext | Record<string, any>;
+  options: AntigravityStreamOptions | undefined;
+  plan: ReturnType<ModelCatalog["resolvePlan"]>;
+  client: AntigravityClient;
+  stream: AssistantMessageEventStream;
+  output: AssistantMessage;
+  promptsConfig: PromptsFileConfig;
+  promptsBundle: BuiltInPromptsBundle;
+  unsignedToolCalls: UnsignedToolCallsMode;
+  maxOutputTokens: number;
+  endpoint: string;
+  mergedHeaders: Record<string, string>;
+  trajectoryId?: string;
+  piHelpers: StreamPiHelpers;
+  calcCost: (model: Model<any>, usage: Usage) => void;
+  wafState: WafRecoveryState;
+  retryPolicy: {
+    maxRetries: number;
+    baseDelayMs: number;
+    maxRetryDelayMs: number;
+    maxWafProbes?: number;
+    sleep: (ms: number, signal?: AbortSignal) => Promise<void>;
+    nowFn: () => number;
+    fetchImpl?: typeof fetch;
+  };
+}
+
+async function runWafProbeAttempt(
+  params: RequestLoopParams,
+  authState: { activeSource: CredentialSource; authRefreshUsed: boolean },
+  probeBody: Record<string, any>,
+  projectId: string,
+): Promise<ProbeOutcome> {
+  const { client, endpoint, mergedHeaders, model, options, retryPolicy } = params;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const probeRes = await client.streamGenerateContent({
+        source: authState.activeSource,
+        endpoint,
+        headers: mergedHeaders,
+        body: probeBody,
+        signal: options?.signal,
+      });
+      await closeStreamResultQuietly(probeRes);
+      return { kind: "clean" };
+    } catch (probeErr) {
+      if (options?.signal?.aborted) throw probeErr;
+      if (attempt === 0 && !authState.authRefreshUsed) {
+        const refreshed = await recovery401(
+          probeErr,
+          model,
+          options,
+          retryPolicy.fetchImpl,
+          projectId,
+        );
+        if (refreshed) {
+          authState.activeSource = refreshed;
+          authState.authRefreshUsed = true;
+          continue;
+        }
+      }
+      return isSyntheticWaf429(probeErr, retryPolicy.nowFn)
+        ? { kind: "blocked" }
+        : { kind: "inconclusive", error: probeErr };
+    }
+  }
+  return { kind: "inconclusive", error: new Error("WAF probe exhausted retries") };
+}
+
+async function deliverSseResponse(
+  params: RequestLoopParams,
+  streamResult: { response: Response; stream: ReadableStream<Uint8Array> },
+): Promise<void> {
+  const { model, options, stream, output, calcCost } = params;
+  if (options?.onResponse) {
+    await options.onResponse(
+      {
+        status: streamResult.response.status,
+        headers: collectResponseHeaders(streamResult.response),
+      },
+      model,
+    );
+  }
+
+  const state = createStreamParserState(output.content);
+  let lastTotalTokens = -1;
+  const updateOutputMetadata = () => {
+    output.usage.input = state.usage.input;
+    output.usage.cacheRead = state.usage.cacheRead;
+    output.usage.output = state.usage.output;
+    output.usage.reasoning = state.usage.reasoning;
+    output.usage.totalTokens = state.usage.total;
+    if (state.usage.total !== lastTotalTokens) {
+      lastTotalTokens = state.usage.total;
+      if (model.cost) calcCost(model, output.usage);
+    }
+    if (state.responseId) output.responseId ||= state.responseId;
+    if (state.modelVersion && state.modelVersion !== model.id) {
+      output.responseModel = state.modelVersion;
+    }
+    output.stopReason = state.stopReason;
+    if (state.rawStopReason) output.rawStopReason = state.rawStopReason;
+  };
+
+  await consumeSseStream({
+    streamBody: streamResult.stream,
+    state,
+    signal: options?.signal,
+    onProviderEvent: options?.onProviderStreamEvent
+      ? (payload) => options.onProviderStreamEvent!(payload, model)
+      : undefined,
+    onEvent: (ev: StreamDeliveryEvent) => {
+      updateOutputMetadata();
+      stream.push({ ...ev, partial: output } as AssistantMessageEvent);
+    },
+    onComplete: updateOutputMetadata,
+  });
+}
+
+/**
+ * Executes the outbound request, 401/WAF/backoff recovery loop, and SSE delivery.
+ */
+async function runRequestLoop(params: RequestLoopParams): Promise<void> {
+  const { model, context, options, plan, client, promptsConfig, promptsBundle, wafState, retryPolicy } = params;
+  const authState: { activeSource: CredentialSource; authRefreshUsed: boolean } = {
+    activeSource: options as CredentialSource,
+    authRefreshUsed: false,
+  };
+  const loopState = { transientAttempts: 0, strippedFallbackUsed: false };
+  const wafPlan: WafPlanState = {
+    stripRequestType: false,
+    strippedFallbackUsed: false,
+    emergencySanitizeSystem: false,
+    wafIsolationUsed: false,
+  };
+
+  while (true) {
+    if (options?.signal?.aborted) {
+      throw options.signal.reason ?? new Error("Request was aborted");
+    }
+
+    const creds = await requireCredentials(authState.activeSource);
+    let requestBody = buildAntigravityRequestBody({
+      projectId: creds.projectId,
+      plan,
+      context,
+      sessionId: options?.sessionId,
+      trajectoryId: params.trajectoryId,
+      maxOutputTokens: params.maxOutputTokens,
+      toolChoice: options?.toolChoice,
+      unsignedToolCalls: params.unsignedToolCalls,
+      stripRequestType: wafPlan.stripRequestType,
+      promptsConfig,
+      promptsBundle,
+      contextHelpers: params.piHelpers.contextHelpers,
+    });
+    if (options?.onPayload) {
+      const replacement = await options.onPayload(requestBody, model);
+      if (replacement !== undefined) requestBody = replacement as Record<string, any>;
+    }
+    requestBody = applyWafPlan(requestBody, wafPlan, wafState, promptsBundle);
+
+    try {
+      const streamResult = await client.streamGenerateContent({
+        source: authState.activeSource,
+        endpoint: params.endpoint,
+        headers: params.mergedHeaders,
+        body: requestBody,
+        signal: options?.signal,
+      });
+      await deliverSseResponse(params, streamResult);
+      return;
+    } catch (err) {
+      if (options?.signal?.aborted) throw err;
+      if (!authState.authRefreshUsed) {
+        const refreshed = await recovery401(err, model, options, retryPolicy.fetchImpl, creds.projectId);
+        if (refreshed) {
+          authState.activeSource = refreshed;
+          authState.authRefreshUsed = true;
+          continue;
+        }
+      }
+      const recoveredWaf = await tryRecoverWaf429({
+        err,
+        requestBody,
+        projectId: creds.projectId,
+        wafPlan,
+        wafState,
+        promptsBundle,
+        maxWafProbes: retryPolicy.maxWafProbes,
+        nowFn: retryPolicy.nowFn,
+        runProbe: (probeBody, projectId) => runWafProbeAttempt(params, authState, probeBody, projectId),
+      });
+      loopState.strippedFallbackUsed = wafPlan.strippedFallbackUsed;
+      if (recoveredWaf) continue;
+      if (await backoff(err, loopState, retryPolicy, options?.signal)) continue;
+      throw err;
+    }
+  }
+}
+
+function createInitialOutput(model: Model<any>, timestamp: number): AssistantMessage {
+  return {
+    role: "assistant",
+    content: [],
+    api: model.api,
+    provider: model.provider,
+    model: model.id,
+    usage: {
+      input: 0,
+      output: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 0,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+    },
+    stopReason: "pending",
+    timestamp,
+  };
+}
+
+function finalizeStreamOutput(
+  output: AssistantMessage,
+  maxOutputTokens: number,
+  signal?: AbortSignal,
+): "stop" | "toolUse" | "length" {
+  if (signal?.aborted) {
+    throw signal.reason ?? new Error("Request was aborted");
+  }
+  if (output.stopReason === "pending") {
+    throw new Error("Provider stream ended without a stop reason");
+  }
+  if (output.stopReason === "error" || output.stopReason === "aborted") {
+    throw new Error(
+      output.rawStopReason
+        ? `Provider stopped with: ${output.rawStopReason}`
+        : output.errorMessage || "An unknown error occurred",
+    );
+  }
+  if (output.stopReason === "stop" && !hasAnswerContent(output.content)) {
+    const reasoningTokens = output.usage.reasoning ?? 0;
+    const budgetThreshold = Math.max(1, Math.floor(maxOutputTokens * 0.9));
+    if (reasoningTokens >= budgetThreshold) {
+      throw new Error(
+        `Antigravity returned no answer: the turn ended after thinking only ` +
+          `(reasoning ${reasoningTokens} of ${maxOutputTokens} max output tokens). ` +
+          `Lower the thinking level or prompt again.`,
+      );
+    }
+    throw new Error(
+      `Antigravity returned an empty response with no answer ` +
+        `(reasoning ${reasoningTokens} of ${maxOutputTokens} max output tokens). ` +
+        `Please retry your request.`,
+    );
+  }
+  return output.stopReason === "toolUse" || output.stopReason === "length"
+    ? output.stopReason
+    : "stop";
+}
+
+/**
  * Streams an Antigravity turn into a Pi AssistantMessageEventStream, handling synthetic 429
  * `requestType` fallback, bounded backoff retries for real quota/transient errors,
  * optional 401 token refresh recovery, and SSE event normalization.
@@ -602,18 +994,16 @@ export function streamAntigravity(
   context: TranscriptContext | Record<string, any>,
   options: AntigravityStreamOptions | undefined,
   catalog: ModelCatalog,
-  client: AntigravityClient = defaultAntigravityClient,
+  client: AntigravityClient,
   piHelpers: StreamPiHelpers = {},
   retryPolicy: StreamRetryPolicy = {},
 ): AssistantMessageEventStream {
   const createStream = piHelpers.createStream ?? createFallbackEventStream;
   const calcCost = piHelpers.calculateCost ?? calculateCostFallback;
   const clampLevel = piHelpers.clampThinkingLevel ?? clampThinkingLevelFallback;
-  const maxRetries = retryPolicy.maxRetries ?? DEFAULT_MAX_RETRIES;
-  const baseDelayMs = retryPolicy.baseDelayMs ?? DEFAULT_BASE_DELAY_MS;
-  const maxRetryDelayMs = retryPolicy.maxRetryDelayMs ?? DEFAULT_MAX_RETRY_DELAY_MS;
-  const sleep = retryPolicy.sleep ?? sleepWithAbort;
   const nowFn = retryPolicy.now ?? Date.now;
+  const promptsBundle = retryPolicy.promptsBundle ?? getDefaultPromptsBundle();
+  const wafState = retryPolicy.wafState ?? createWafRecoveryState();
 
   const stream = createStream();
 
@@ -623,23 +1013,7 @@ export function streamAntigravity(
       retryPolicy.readUnsignedToolCalls?.() ??
       resolveUnsignedToolCalls();
 
-    const output: AssistantMessage = {
-      role: "assistant",
-      content: [],
-      api: model.api,
-      provider: model.provider,
-      model: model.id,
-      usage: {
-        input: 0,
-        output: 0,
-        cacheRead: 0,
-        cacheWrite: 0,
-        totalTokens: 0,
-        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-      },
-      stopReason: "pending",
-      timestamp: nowFn(),
-    };
+    const output = createInitialOutput(model, nowFn());
 
     try {
       stream.push({ type: "start", partial: output });
@@ -651,284 +1025,41 @@ export function streamAntigravity(
           : undefined;
       const plan = catalog.resolvePlan(model.id, effort);
       const maxOutputTokens = options?.maxTokens ?? model.maxTokens;
-      const endpoint = model.baseUrl || DEFAULT_ENDPOINT;
-      const mergedHeaders = mergeRequestHeaders(model, options);
+      const promptsConfig =
+        retryPolicy.promptsConfig ??
+        resolveEffectivePromptsConfig(retryPolicy.promptsFile, promptsBundle);
 
-      let activeSource: CredentialSource = options as CredentialSource;
-      let stripRequestType = false;
-      let strippedFallbackUsed = false;
-      let emergencySanitizeSystem = false;
-      let wafIsolationUsed = false;
-      let isolatedSanitizedSystemText: string | undefined;
-      let authRefreshUsed = false;
-      let transientAttempts = 0;
-
-      const executeWafProbe = async (
-        probeBody: Record<string, any>,
-        projectId: string,
-      ): Promise<ProbeOutcome> => {
-        for (let attempt = 0; attempt < 2; attempt += 1) {
-          try {
-            const probeRes = await client.streamGenerateContent({
-              source: activeSource,
-              endpoint,
-              headers: mergedHeaders,
-              body: probeBody,
-              signal: options?.signal,
-            });
-            await closeStreamResultQuietly(probeRes);
-            return { kind: "clean" };
-          } catch (probeErr) {
-            if (options?.signal?.aborted) throw probeErr;
-            if (attempt === 0 && !authRefreshUsed) {
-              const refreshed = await tryRecoverUnauthorized(
-                probeErr,
-                model,
-                options,
-                retryPolicy.fetchImpl,
-                projectId,
-              );
-              if (refreshed) {
-                activeSource = refreshed;
-                authRefreshUsed = true;
-                continue;
-              }
-            }
-            if (isSyntheticWaf429(probeErr, nowFn)) {
-              return { kind: "blocked" };
-            }
-            return { kind: "inconclusive", error: probeErr };
-          }
-        }
-        return { kind: "inconclusive", error: new Error("WAF probe exhausted retries") };
-      };
-
-      while (true) {
-        if (options?.signal?.aborted) {
-          throw options.signal.reason ?? new Error("Request was aborted");
-        }
-
-        const creds = await requireCredentials(activeSource);
-        const promptsConfig =
-          retryPolicy.promptsConfig ?? resolveEffectivePromptsConfig(retryPolicy.promptsFile);
-
-        let requestBody = buildAntigravityRequestBody({
-          projectId: creds.projectId,
-          plan,
-          context,
-          sessionId: options?.sessionId,
-          trajectoryId,
-          maxOutputTokens,
-          toolChoice: options?.toolChoice,
-          unsignedToolCalls,
-          stripRequestType,
-          promptsConfig,
-          promptsFile: retryPolicy.promptsFile,
-          contextHelpers: piHelpers.contextHelpers,
-        });
-
-        if (options?.onPayload) {
-          const replacement = await options.onPayload(requestBody, model);
-          if (replacement !== undefined) {
-            requestBody = replacement as Record<string, any>;
-            if (stripRequestType && requestBody && "requestType" in requestBody) {
-              const cloned = { ...requestBody };
-              delete cloned.requestType;
-              requestBody = cloned;
-            }
-          }
-        }
-
-        requestBody = applyOutboundWafTransforms(requestBody, {
-          emergencySanitizeSystem,
-          isolatedSanitizedSystemText,
-        });
-
-        let streamResult;
-        try {
-          streamResult = await client.streamGenerateContent({
-            source: activeSource,
-            endpoint,
-            headers: mergedHeaders,
-            body: requestBody,
-            signal: options?.signal,
-          });
-        } catch (err) {
-          if (options?.signal?.aborted) throw err;
-
-          if (!authRefreshUsed) {
-            const refreshedSource = await tryRecoverUnauthorized(
-              err,
-              model,
-              options,
-              retryPolicy.fetchImpl,
-              creds.projectId,
-            );
-            if (refreshedSource) {
-              activeSource = refreshedSource;
-              authRefreshUsed = true;
-              continue;
-            }
-          }
-
-          const syntheticWaf429 = isSyntheticWaf429(err, nowFn);
-          if (!strippedFallbackUsed && syntheticWaf429) {
-            const hadRequestType = requestBody?.requestType === "agent";
-            const currentSys = readSystemInstructionText(requestBody);
-            const sanitizedSys = currentSys ? applyEmergencyPiSanitization(currentSys) : currentSys;
-            stripRequestType = true;
-            emergencySanitizeSystem = true;
-            strippedFallbackUsed = true;
-            if (hadRequestType || sanitizedSys !== currentSys) {
-              continue;
-            }
-          }
-
-          if (strippedFallbackUsed && !wafIsolationUsed && syntheticWaf429) {
-            wafIsolationUsed = true;
-            const currentSys = readSystemInstructionText(requestBody);
-            const maxWafProbes = retryPolicy.maxWafProbes;
-            if (
-              currentSys.trim() &&
-              currentSys.trim() !== WAF_SAFE_FALLBACK_SYSTEM_PROMPT &&
-              (maxWafProbes === undefined || maxWafProbes > 0)
-            ) {
-              const recovery = await isolateBlockedSystemInstruction({
-                body: requestBody,
-                maxProbes: maxWafProbes,
-                runProbe: (probeBody) => executeWafProbe(probeBody, creds.projectId),
-              });
-              if (recovery.status === "recovered") {
-                for (const snippet of recovery.blockedSnippets) {
-                  recordWafBlockedSnippet(snippet);
-                }
-                warnWafAutoRemediationOnce(recovery.blockedSnippets);
-                isolatedSanitizedSystemText = recovery.sanitizedText;
-                stripRequestType = true;
-                continue;
-              }
-            }
-          }
-
-          const info = inspectAntigravityError(err, nowFn);
-          if (
-            info.status === 429 &&
-            strippedFallbackUsed &&
-            !info.hasRetryHeader &&
-            !info.hasPayloadDelay
-          ) {
-            throw err;
-          }
-
-          const isRetryableStatus =
-            info.status !== undefined && RETRYABLE_HTTP_STATUSES.has(info.status);
-          if ((isRetryableStatus || isTransientNetworkError(err)) && transientAttempts < maxRetries) {
-            const delayMs =
-              info.retryDelayMs !== undefined
-                ? info.retryDelayMs
-                : Math.min(maxRetryDelayMs, baseDelayMs * 2 ** transientAttempts);
-
-            if (delayMs > maxRetryDelayMs) {
-              throw err;
-            }
-
-            transientAttempts += 1;
-            await sleep(delayMs, options?.signal);
-            continue;
-          }
-
-          throw err;
-        }
-
-        if (options?.onResponse) {
-          await options.onResponse(
-            {
-              status: streamResult.response.status,
-              headers: collectResponseHeaders(streamResult.response),
-            },
-            model,
-          );
-        }
-
-        const state = createStreamParserState(output.content);
-        let lastTotalTokens = -1;
-
-        const updateOutputMetadata = () => {
-          output.usage.input = state.usage.input;
-          output.usage.cacheRead = state.usage.cacheRead;
-          output.usage.output = state.usage.output;
-          output.usage.reasoning = state.usage.reasoning;
-          output.usage.totalTokens = state.usage.total;
-          if (state.usage.total !== lastTotalTokens) {
-            lastTotalTokens = state.usage.total;
-            if (model.cost) calcCost(model, output.usage);
-          }
-          if (state.responseId) output.responseId ||= state.responseId;
-          if (state.modelVersion && state.modelVersion !== model.id) {
-            output.responseModel = state.modelVersion;
-          }
-          output.stopReason = state.stopReason;
-          if (state.rawStopReason) output.rawStopReason = state.rawStopReason;
-        };
-
-        await consumeSseStream({
-          streamBody: streamResult.stream,
-          state,
-          signal: options?.signal,
-          onProviderEvent: options?.onProviderStreamEvent
-            ? (payload) => options.onProviderStreamEvent!(payload, model)
-            : undefined,
-          onEvent: (ev: StreamDeliveryEvent) => {
-            updateOutputMetadata();
-            stream.push({ ...ev, partial: output } as AssistantMessageEvent);
-          },
-          onComplete: updateOutputMetadata,
-        });
-
-        break;
-      }
-
-      if (options?.signal?.aborted) {
-        throw options.signal.reason ?? new Error("Request was aborted");
-      }
-      if (output.stopReason === "pending") {
-        throw new Error("Provider stream ended without a stop reason");
-      }
-      if (output.stopReason === "error" || output.stopReason === "aborted") {
-        throw new Error(
-          output.rawStopReason
-            ? `Provider stopped with: ${output.rawStopReason}`
-            : output.errorMessage || "An unknown error occurred",
-        );
-      }
-
-      if (output.stopReason === "stop" && !hasAnswerContent(output.content)) {
-        const reasoningTokens = output.usage.reasoning ?? 0;
-        const budgetThreshold = Math.max(1, Math.floor(maxOutputTokens * 0.9));
-        if (reasoningTokens >= budgetThreshold) {
-          throw new Error(
-            `Antigravity returned no answer: the turn ended after thinking only ` +
-              `(reasoning ${reasoningTokens} of ${maxOutputTokens} max output tokens). ` +
-              `Lower the thinking level or prompt again.`,
-          );
-        }
-        throw new Error(
-          `Antigravity returned an empty response with no answer ` +
-            `(reasoning ${reasoningTokens} of ${maxOutputTokens} max output tokens). ` +
-            `Please retry your request.`,
-        );
-      }
-
-      const doneReason: "stop" | "toolUse" | "length" =
-        output.stopReason === "toolUse" || output.stopReason === "length"
-          ? output.stopReason
-          : "stop";
-
-      stream.push({
-        type: "done",
-        reason: doneReason,
-        message: output,
+      await runRequestLoop({
+        model,
+        context,
+        options,
+        plan,
+        client,
+        stream,
+        output,
+        promptsConfig,
+        promptsBundle,
+        unsignedToolCalls,
+        maxOutputTokens,
+        endpoint: model.baseUrl || DEFAULT_ENDPOINT,
+        mergedHeaders: mergeRequestHeaders(model, options),
+        trajectoryId,
+        piHelpers,
+        calcCost,
+        wafState,
+        retryPolicy: {
+          maxRetries: retryPolicy.maxRetries ?? DEFAULT_MAX_RETRIES,
+          baseDelayMs: retryPolicy.baseDelayMs ?? DEFAULT_BASE_DELAY_MS,
+          maxRetryDelayMs: retryPolicy.maxRetryDelayMs ?? DEFAULT_MAX_RETRY_DELAY_MS,
+          maxWafProbes: retryPolicy.maxWafProbes,
+          sleep: retryPolicy.sleep ?? sleepWithAbort,
+          nowFn,
+          fetchImpl: retryPolicy.fetchImpl,
+        },
       });
+
+      const doneReason = finalizeStreamOutput(output, maxOutputTokens, options?.signal);
+      stream.push({ type: "done", reason: doneReason, message: output });
       stream.end();
     } catch (error) {
       output.stopReason = options?.signal?.aborted ? "aborted" : "error";
@@ -937,11 +1068,7 @@ export function streamAntigravity(
       if (unsignedToolCalls === "fail" && rawMessage.includes("missing a thought_signature")) {
         output.errorMessage += unsignedToolCallHint();
       }
-      stream.push({
-        type: "error",
-        reason: output.stopReason,
-        error: output,
-      });
+      stream.push({ type: "error", reason: output.stopReason, error: output });
       stream.end();
     }
   })();

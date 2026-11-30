@@ -5,26 +5,29 @@ import * as path from "node:path";
 import { test } from "node:test";
 import { createAntigravityCommands } from "../pi-provider-antigravity2/commands.ts";
 import {
-  applySettingValue,
-  defaultConfigFile,
   loadProviderConfig,
   loadSubsystemState,
-  notifyCommandOutput,
-  PROVIDER_CONFIG_FILE,
   saveSubsystemState,
   updateProviderConfig,
   writeProviderConfigAtomically,
-} from "../pi-provider-antigravity2/config.ts";
+} from "../pi-provider-antigravity2/json-store.ts";
 import { createModelCatalog } from "../pi-provider-antigravity2/model-catalog.ts";
+import { notifyCommandOutput } from "../pi-provider-antigravity2/notify.ts";
+import { defaultConfigFile, PROVIDER_CONFIG_FILE } from "../pi-provider-antigravity2/paths.ts";
 import { createAntigravityClient, type AntigravityClient } from "../pi-provider-antigravity2/protocol.ts";
-import { createQuotaStatus, formatQuotaSummary, parseQuotaSummary } from "../pi-provider-antigravity2/quota-status.ts";
-import { formatSearchResults, performWebSearch, registerWebSearchTool, SEARCH_MODEL, WEB_SEARCH_TOOL_NAME } from "../pi-provider-antigravity2/search.ts";
 import {
   createQuotaFooterField,
+  createQuotaStatus,
+  formatQuotaSummary,
+  parseQuotaSummary,
+} from "../pi-provider-antigravity2/quota-status.ts";
+import { formatSearchResults, performWebSearch, registerWebSearchTool, SEARCH_MODEL, WEB_SEARCH_TOOL_NAME } from "../pi-provider-antigravity2/search.ts";
+import {
   createUnsignedToolCallsField,
   resolveQuotaFooter,
   resolveUnsignedToolCalls,
 } from "../pi-provider-antigravity2/settings.ts";
+import { applySettingValue } from "../pi-provider-antigravity2/settings-ui.ts";
 
 function makeTempDir(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), "ag2-test-"));
@@ -129,7 +132,7 @@ test("quota-status parses, formats, calibrates 5h/weekly ratio, and renders smar
   const dir = makeTempDir();
   try {
     const cfgFile = path.join(dir, PROVIDER_CONFIG_FILE);
-    const qs = createQuotaStatus({ configFile: cfgFile, now: () => nowMs }) as any;
+    const qs = createQuotaStatus({ client: createAntigravityClient(), configFile: cfgFile, now: () => nowMs }) as any;
     assert.equal(qs.ratio, 6.0);
 
     qs.ingest(raw);
@@ -173,6 +176,7 @@ test("selecting Antigravity only paints the quota footer; agent settlement can r
   let paints = 0;
   let fetches = 0;
   const qs = createQuotaStatus({
+    client: createAntigravityClient(),
     store: {
       loadMode: () => "smart",
       loadQuotaState: () => undefined,
@@ -277,7 +281,7 @@ test("search module formats grounding citations and queries v1internal:generateC
   assert.match(res.formattedOutput, /Result body\[1\]/);
 
   // Tool registration executes cleanly and maps missing auth to a friendly error message.
-  const catalog = createModelCatalog();
+  const catalog = createModelCatalog({ client: mockClient });
   catalog.record({ webSearchModelIds: ["gemini-search-primary", "gemini-search-secondary"] });
   let registeredTool: any;
   registerWebSearchTool(
@@ -348,7 +352,7 @@ test("search citations use UTF-8 boundaries in original response parts", () => {
 });
 
 test("search rejects ungrounded answers and does not retry HTTP errors with a different model", async () => {
-  const catalog = createModelCatalog();
+  const catalog = createModelCatalog({ client: createAntigravityClient() });
   catalog.record({ webSearchModelIds: ["gemini-search-primary", "gemini-search-secondary"] });
   const hits: Array<{ path: string; model: string }> = [];
   let status = 200;
@@ -376,7 +380,8 @@ test("search rejects ungrounded answers and does not retry HTTP errors with a di
 });
 
 test("commands module completes subcommands and routes usage, models, sync-client, import-agy, login, and help", async () => {
-  const catalog = createModelCatalog();
+  const dummyClient = createAntigravityClient();
+  const catalog = createModelCatalog({ client: dummyClient });
   catalog.record({
     models: {
       "gemini-4-hydrogen-high": {
@@ -391,6 +396,7 @@ test("commands module completes subcommands and routes usage, models, sync-clien
   });
 
   const quotaStatus = createQuotaStatus({
+    client: dummyClient,
     store: {
       loadMode: () => "off",
       loadQuotaState: () => undefined,
@@ -409,6 +415,7 @@ test("commands module completes subcommands and routes usage, models, sync-clien
   const cmds = createAntigravityCommands({
     quotaStatus,
     catalog,
+    client: dummyClient,
     async refreshModels(ctx) {
       assert.equal(ctx.signal, signal);
       refreshes++;

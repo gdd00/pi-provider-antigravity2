@@ -1,16 +1,21 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { TranscriptContext } from "@earendil-works/pi-ai";
 import { ANTIGRAVITY_USER_AGENT_TAG, PROVIDER_ID } from "./constants.ts";
-import type { ModelPlan, ThinkingConfig } from "./model-catalog.ts";
 import { getModelProfile } from "./model-identity.ts";
+import type {
+  BuiltInPromptsBundle,
+  ModelPlan,
+  PromptsFileConfig,
+  SystemInstructionRewriteRule,
+  ThinkingConfig,
+  UnsignedToolCallsMode,
+} from "./ports.ts";
 import {
   applySystemInstructionRewrites,
-  loadDefaultPromptsBundle,
-  resolveOutboundSystemPrompt,
-  type PromptsFileConfig,
-  type SystemInstructionRewriteRule,
-} from "./prompts.ts";
-import type { UnsignedToolCallsMode } from "./settings.ts";
+  buildInitialPromptsConfigFromBundle,
+  resolveOutboundSystemPromptFromConfig,
+} from "./prompt-rewrite.ts";
+import { getDefaultPromptsBundle } from "./prompts-bundle.ts";
 
 export interface ContextHelpers {
   collapseSystemMessages: (context: any) => { messages: any[] };
@@ -30,7 +35,7 @@ export interface BuildRequestBodyParams {
   stripRequestType?: boolean;
   adaptSystemInstruction?: boolean;
   promptsConfig?: PromptsFileConfig;
-  promptsFile?: string;
+  promptsBundle?: BuiltInPromptsBundle;
   contextHelpers?: ContextHelpers;
 }
 
@@ -50,8 +55,8 @@ export const SKIP_THOUGHT_SIGNATURE_VALIDATOR =
 export function adaptSystemInstructionText(
   text: string,
   rewrites?: readonly SystemInstructionRewriteRule[],
+  bundle: BuiltInPromptsBundle = getDefaultPromptsBundle(),
 ): string {
-  const bundle = loadDefaultPromptsBundle();
   const rules = rewrites ?? bundle.systemInstructionRewrites;
   return applySystemInstructionRewrites(text, rules, bundle.defaultRewriteFlags);
 }
@@ -646,8 +651,10 @@ export function buildAntigravityRequestBody(params: BuildRequestBodyParams): Rec
   const request: Record<string, any> = { contents };
 
   if (systemPrompt) {
+    const bundle = params.promptsBundle ?? getDefaultPromptsBundle();
+    const promptsConfig = params.promptsConfig ?? buildInitialPromptsConfigFromBundle(bundle);
     const effectiveSystemPrompt = adaptSystemInstruction
-      ? resolveOutboundSystemPrompt(systemPrompt, params.promptsConfig ?? params.promptsFile)
+      ? resolveOutboundSystemPromptFromConfig(systemPrompt, promptsConfig)
       : systemPrompt;
     request.systemInstruction = {
       role: "user",

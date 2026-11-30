@@ -5,19 +5,21 @@ import * as path from "node:path";
 import { test } from "node:test";
 import { buildAntigravityRequestBody } from "../pi-provider-antigravity2/builder.ts";
 import type { ModelPlan } from "../pi-provider-antigravity2/model-catalog.ts";
+import { extractPromptPreamble } from "../pi-provider-antigravity2/prompt-rewrite.ts";
+import { loadDefaultPromptsBundle } from "../pi-provider-antigravity2/prompts-bundle.ts";
 import {
   buildInitialPromptsConfig,
   defaultPromptsFile,
-  extractPromptPreamble,
   initializePromptSync,
-  loadDefaultPromptsBundle,
   loadPromptsFile,
   PROVIDER_PROMPTS_FILE,
+  resolveEffectivePromptsConfig,
   resolveOutboundSystemPrompt,
   resolveSearchSystemInstruction,
   resolveWebSearchToolPrompts,
   syncPromptsFile,
-} from "../pi-provider-antigravity2/prompts.ts";
+} from "../pi-provider-antigravity2/prompts-sync.ts";
+import { createAntigravityClient } from "../pi-provider-antigravity2/protocol.ts";
 import type { AntigravityClient } from "../pi-provider-antigravity2/protocol.ts";
 import { performWebSearch, registerWebSearchTool } from "../pi-provider-antigravity2/search.ts";
 
@@ -247,7 +249,7 @@ test("userModified takes effect in builder, search, and tool registration while 
     const mainBody = buildAntigravityRequestBody({
       projectId: "proj-1",
       plan: TEST_PLAN,
-      promptsFile: file,
+      promptsConfig: resolveEffectivePromptsConfig(file),
       context: {
         messages: [
           { role: "system", content: livePrompt, timestamp: 1 },
@@ -263,7 +265,7 @@ test("userModified takes effect in builder, search, and tool registration while 
     const subagentBody = buildAntigravityRequestBody({
       projectId: "proj-1",
       plan: TEST_PLAN,
-      promptsFile: file,
+      promptsConfig: resolveEffectivePromptsConfig(file),
       context: {
         messages: [
           {
@@ -386,7 +388,7 @@ test("initializePromptSync extracts from Pi only when missing, skips extraction 
     };
 
     const promptsFile = initializePromptSync(mockPi, { agentDir: dir, piVersion: "1.5.2" });
-    registerWebSearchTool(mockPi, { promptsFile });
+    registerWebSearchTool(mockPi, { client: createAntigravityClient(), promptsFile });
 
     const file = path.join(dir, PROVIDER_PROMPTS_FILE);
     assert.equal(promptsFile, file);

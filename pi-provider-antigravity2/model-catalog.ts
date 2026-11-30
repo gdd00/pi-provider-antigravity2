@@ -1,16 +1,35 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { Model, ThinkingLevel, ThinkingLevelMap } from "@earendil-works/pi-ai";
-import type { CredentialSource } from "./auth.ts";
-import { getAgentDir, writeJsonAtomically } from "./config.ts";
-import { PROVIDER_API } from "./constants.ts";
+import { DEFAULT_ENDPOINT, PROVIDER_API, PROVIDER_ID } from "./constants.ts";
+import { writeJsonAtomically } from "./json-store.ts";
 import { getModelProfile } from "./model-identity.ts";
-import {
-  type AntigravityClient,
-  DEFAULT_ENDPOINT,
-  defaultAntigravityClient,
-  PROVIDER_ID,
-} from "./protocol.ts";
+import { getAgentDir } from "./paths.ts";
+import type {
+  AntigravityClient,
+  AvailableModelItem,
+  AvailableModelsCatalog,
+  CatalogGeneration,
+  CatalogSnapshot,
+  CatalogThinking,
+  CredentialSource,
+  ModelCatalog,
+  ModelPlan,
+  PersistedSnapshot,
+  ThinkingConfig,
+} from "./ports.ts";
+
+export type {
+  AvailableModelItem,
+  AvailableModelsCatalog,
+  CatalogGeneration,
+  CatalogSnapshot,
+  CatalogThinking,
+  ModelCatalog,
+  ModelPlan,
+  PersistedSnapshot,
+  ThinkingConfig,
+};
 
 export const PRIVATE_SNAPSHOT_KEY = "pi-provider-antigravity";
 export const MODEL_CACHE_FILE = "pi-provider-antigravity-models.json";
@@ -42,76 +61,7 @@ export function extractBaseModelId(runtimeId: string): string {
   return runtimeId.replace(TIER_SUFFIX_PATTERN, "");
 }
 
-export interface AvailableModelItem {
-  id: string;
-  displayName?: string;
-  modelEnum?: string;
-  remainingFraction?: number;
-  supportsThinking?: boolean;
-  thinkingBudget?: number;
-  thinkingLevel?: number;
-  supportsImages?: boolean;
-  maxTokens?: number;
-  maxOutputTokens?: number;
-}
 
-export interface AvailableModelsCatalog {
-  models: AvailableModelItem[];
-  modelEnums: Record<string, string>;
-  agentModelSorts?: string[];
-  webSearchModelIds?: string[];
-}
-
-export interface CatalogThinking {
-  budget?: number;
-  level?: number;
-}
-
-export interface CatalogSnapshot {
-  enums: Record<string, string>;
-  runtimeIds: string[];
-  thinking: Record<string, CatalogThinking>;
-  webSearchModelIds?: string[];
-}
-
-export interface CatalogGeneration {
-  snapshot: CatalogSnapshot;
-  items?: AvailableModelsCatalog;
-  version: number;
-}
-
-export interface PersistedSnapshot {
-  modelEnums: Record<string, string>;
-  runtimeIds: string[];
-  thinking: Record<string, CatalogThinking>;
-  webSearchModelIds?: string[];
-}
-
-export interface ThinkingConfig {
-  includeThoughts: boolean;
-  thinkingBudget?: number;
-  thinkingLevel?: string | number;
-}
-
-export interface ModelPlan {
-  runtimeModelId: string;
-  modelEnum: string;
-  thinkingConfig: ThinkingConfig;
-  isNonGemini: boolean;
-  isClaude: boolean;
-}
-
-export interface ModelCatalog {
-  generation(): CatalogGeneration;
-  record(catalogOrRaw: unknown): void;
-  restore(persistedOrSnapshot: unknown): void;
-  toPersisted(): PersistedSnapshot | undefined;
-  loadCachedModels(): Array<Model<any>>;
-  refresh(source: CredentialSource, signal?: AbortSignal): Promise<Array<Model<any>>>;
-  getWebSearchModelId(): string | undefined;
-  resolvePlan(publicModelId: string, effort?: string): ModelPlan;
-  formatList(): string;
-}
 
 /**
  * Builds a lookup table from runtime model ID to catalog thinking budget and level.
@@ -533,11 +483,11 @@ function hasUsableSnapshot(snapshot?: CatalogSnapshot): snapshot is CatalogSnaps
  * Creates a stateful ModelCatalog managing catalog refresh, snapshot persistence,
  * cold-start bootstrap, plan resolution, and CLI formatting.
  */
-export function createModelCatalog(deps?: {
-  client?: AntigravityClient;
+export function createModelCatalog(deps: {
+  client: AntigravityClient;
   agentDir?: string;
 }): ModelCatalog {
-  const client = deps?.client ?? defaultAntigravityClient;
+  const client = deps.client;
   const agentDir = deps?.agentDir ?? getAgentDir();
   const cacheFile = path.join(agentDir, MODEL_CACHE_FILE);
   let generation: CatalogGeneration = { snapshot: EMPTY_SNAPSHOT(), version: 0 };

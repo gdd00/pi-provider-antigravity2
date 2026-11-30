@@ -16,12 +16,13 @@ import { SettingsList } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { AntigravityAuthError, getApiKey, loginAntigravity, refreshAntigravityToken, syncAntigravityClient } from "./auth.ts";
 import { createAntigravityCommands } from "./commands.ts";
-import { getAgentDir } from "./config.ts";
 import { PROVIDER_API } from "./constants.ts";
 import { createAntigravityHttpTransport } from "./http.ts";
 import { importAgyLogin } from "./import-agy.ts";
-import { initializePromptSync } from "./prompts.ts";
 import { createModelCatalog } from "./model-catalog.ts";
+import { getAgentDir } from "./paths.ts";
+import { getDefaultPromptsBundle } from "./prompts-bundle.ts";
+import { initializePromptSync } from "./prompts-sync.ts";
 import {
   DEFAULT_ENDPOINT,
   createAntigravityClient,
@@ -31,6 +32,7 @@ import {
 import { createQuotaStatus } from "./quota-status.ts";
 import { registerWebSearchTool } from "./search.ts";
 import { type AntigravityStreamOptions, streamAntigravity } from "./stream.ts";
+import { createWafRecoveryState } from "./waf-recovery.ts";
 
 function isOfflineMode(): boolean {
   if (process.argv.includes("--offline")) return true;
@@ -44,9 +46,15 @@ function isOfflineMode(): boolean {
  */
 export default function antigravityProviderExtension(pi: ExtensionAPI) {
   const agentDir = getAgentDir();
-  const promptsFile = initializePromptSync(pi, { agentDir, piVersion: PI_VERSION });
+  const promptsBundle = getDefaultPromptsBundle();
+  const promptsFile = initializePromptSync(pi, {
+    agentDir,
+    piVersion: PI_VERSION,
+    bundle: promptsBundle,
+  });
 
-  const transport = createAntigravityHttpTransport();
+  const wafState = createWafRecoveryState();
+  const transport = createAntigravityHttpTransport({ onReset: () => wafState.clear() });
   let unregisterCleanup: (() => void) | undefined;
   pi.on("session_start", (_event, ctx) => {
     const sessionId = ctx.sessionManager.getSessionId();
@@ -94,7 +102,7 @@ export default function antigravityProviderExtension(pi: ExtensionAPI) {
               getCurrentTools,
             },
           },
-          { promptsFile, fetchImpl: transport.fetch },
+          { promptsFile, promptsBundle, fetchImpl: transport.fetch, wafState },
         ),
     });
   };
@@ -122,7 +130,7 @@ export default function antigravityProviderExtension(pi: ExtensionAPI) {
   });
 
   quotaStatus.bind(pi, transport.signal);
-  registerWebSearchTool(pi, { client, catalog, typeBuilder: Type, promptsFile });
+  registerWebSearchTool(pi, { client, catalog, typeBuilder: Type, promptsFile, promptsBundle });
 
   pi.registerCommand(PROVIDER_ID, {
     description: "Manage Antigravity usage, models, client settings, and login",

@@ -1,7 +1,7 @@
 import * as assert from "node:assert/strict";
 import { test } from "node:test";
 import { createModelCatalog } from "../pi-provider-antigravity2/model-catalog.ts";
-import { AntigravityHttpError, type AntigravityClient } from "../pi-provider-antigravity2/protocol.ts";
+import { AntigravityHttpError, createAntigravityClient, type AntigravityClient } from "../pi-provider-antigravity2/protocol.ts";
 import {
   attachLoneSignature,
   consumeSseStream,
@@ -19,8 +19,7 @@ import {
   streamAntigravity,
 } from "../pi-provider-antigravity2/stream.ts";
 import {
-  clearWafBlockedSnippets,
-  getCachedWafBlockedSnippets,
+  createWafRecoveryState,
   isolateBlockedSystemInstruction,
   WAF_SAFE_FALLBACK_SYSTEM_PROMPT,
 } from "../pi-provider-antigravity2/waf-recovery.ts";
@@ -55,7 +54,7 @@ function makeModel(overrides: Record<string, any> = {}): any {
 }
 
 function makeCatalogWithHydrogen(): ReturnType<typeof createModelCatalog> {
-  const catalog = createModelCatalog();
+  const catalog = createModelCatalog({ client: createAntigravityClient() });
   catalog.record({
     models: {
       "gemini-4-hydrogen-low": {
@@ -762,7 +761,7 @@ test("isolateBlockedSystemInstruction isolates single, multiple, and seam trigge
 });
 
 test("streamAntigravity self-heals unknown WAF triggers in systemInstruction and caches remediation for subsequent turns", async () => {
-  clearWafBlockedSnippets();
+  const wafState = createWafRecoveryState();
   const seenRequests: any[] = [];
   const warnings: string[] = [];
   const origWarn = console.warn;
@@ -820,12 +819,12 @@ test("streamAntigravity self-heals unknown WAF triggers in systemInstruction and
       catalog,
       client,
       {},
-      { sleep: async () => {} },
+      { sleep: async () => {}, wafState },
     ).result();
 
     assert.equal(turn1.stopReason, "stop");
     assert.deepEqual(turn1.content, [{ type: "text", text: "Healed OK" }]);
-    assert.deepEqual(getCachedWafBlockedSnippets(), ["- BRAND_NEW_GOOGLE_WAF_TRIGGER"]);
+    assert.deepEqual(wafState.getCachedBlockedSnippets(), ["- BRAND_NEW_GOOGLE_WAF_TRIGGER"]);
     assert.equal(warnings.length, 1);
     assert.match(warnings[0], /BRAND_NEW_GOOGLE_WAF_TRIGGER/);
 
@@ -847,14 +846,18 @@ test("streamAntigravity self-heals unknown WAF triggers in systemInstruction and
       catalog,
       client,
       {},
-      { sleep: async () => {} },
+      { sleep: async () => {}, wafState },
     ).result();
 
     assert.equal(turn2.stopReason, "stop");
     assert.equal(seenRequests.length - countBeforeTurn2, 1);
     assert.equal(seenRequests[seenRequests.length - 1].requestType, "agent");
+
+    // Separate session/state is isolated and does not inherit Turn 1's blocked snippets.
+    const isolatedState = createWafRecoveryState();
+    assert.deepEqual(isolatedState.getCachedBlockedSnippets(), []);
   } finally {
     console.warn = origWarn;
-    clearWafBlockedSnippets();
+    wafState.clear();
   }
 });

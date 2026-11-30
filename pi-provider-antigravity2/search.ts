@@ -1,19 +1,22 @@
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import {
   AntigravityAuthError,
-  type CredentialSource,
   NOT_LOGGED_IN,
   requireCredentials,
 } from "./auth.ts";
-import { notifyCommandOutput } from "./config.ts";
 import { ANTIGRAVITY_USER_AGENT_TAG } from "./constants.ts";
-import type { ModelCatalog } from "./model-catalog.ts";
+import { notifyCommandOutput } from "./notify.ts";
+import type {
+  AntigravityClient,
+  BuiltInPromptsBundle,
+  CredentialSource,
+  ModelCatalog,
+  PromptsFileConfig,
+} from "./ports.ts";
 import {
   resolveSearchSystemInstruction,
   resolveWebSearchToolPrompts,
-  type PromptsFileConfig,
-} from "./prompts.ts";
-import { type AntigravityClient, defaultAntigravityClient } from "./protocol.ts";
+} from "./prompts-sync.ts";
 
 export const WEB_SEARCH_TOOL_NAME = "antigravity_websearch";
 // Compatibility fallback for catalogs from before webSearchModelIds was available.
@@ -23,6 +26,7 @@ interface SearchConfig {
   catalog?: Pick<ModelCatalog, "getWebSearchModelId">;
   promptsConfig?: PromptsFileConfig;
   promptsFile?: string;
+  promptsBundle?: BuiltInPromptsBundle;
 }
 
 export interface WebSearchOptions extends SearchConfig {
@@ -175,7 +179,7 @@ export function formatSearchResults(
 export async function performWebSearch(
   source: CredentialSource,
   options: WebSearchOptions,
-  client: AntigravityClient = defaultAntigravityClient,
+  client: AntigravityClient,
 ): Promise<SearchResult> {
   await requireCredentials(source);
   const createdAt = new Date().toISOString();
@@ -189,6 +193,7 @@ export async function performWebSearch(
 
   const searchSystemInstruction = resolveSearchSystemInstruction(
     options.promptsConfig ?? options.promptsFile,
+    options.promptsBundle,
   );
 
   const reqBody = {
@@ -255,13 +260,13 @@ const FALLBACK_SEARCH_SCHEMA = {
  */
 export function registerWebSearchTool(
   pi: ExtensionAPI,
-  options?: SearchConfig & {
-    client?: AntigravityClient;
+  options: SearchConfig & {
+    client: AntigravityClient;
     typeBuilder?: SearchTypeBuilder;
   },
 ): void {
   if (typeof pi.registerTool !== "function") return;
-  const Type = options?.typeBuilder;
+  const Type = options.typeBuilder;
   const parameters = Type
     ? Type.Object({
         query: Type.String({ description: "The search query string to look up on the web." }),
@@ -274,7 +279,10 @@ export function registerWebSearchTool(
       })
     : FALLBACK_SEARCH_SCHEMA;
 
-  const toolPrompts = resolveWebSearchToolPrompts(options?.promptsConfig ?? options?.promptsFile);
+  const toolPrompts = resolveWebSearchToolPrompts(
+    options.promptsConfig ?? options.promptsFile,
+    options.promptsBundle,
+  );
 
   pi.registerTool({
     name: WEB_SEARCH_TOOL_NAME,
@@ -291,11 +299,12 @@ export function registerWebSearchTool(
             query: params.query,
             domain: params.domain,
             signal,
-            catalog: options?.catalog,
-            promptsConfig: options?.promptsConfig,
-            promptsFile: options?.promptsFile,
+            catalog: options.catalog,
+            promptsConfig: options.promptsConfig,
+            promptsFile: options.promptsFile,
+            promptsBundle: options.promptsBundle,
           },
-          options?.client,
+          options.client,
         );
         return {
           content: [{ type: "text", text: result.formattedOutput }],
@@ -322,8 +331,8 @@ export function registerWebSearchTool(
  */
 export async function executeWebSearchCommand(
   ctx: ExtensionCommandContext,
-  query?: string,
-  client?: AntigravityClient,
+  query: string | undefined,
+  client: AntigravityClient,
   catalog?: SearchConfig["catalog"],
 ): Promise<void> {
   const trimmedQuery = (query || "").trim();

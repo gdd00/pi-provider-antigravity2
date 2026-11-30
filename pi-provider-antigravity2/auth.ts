@@ -5,12 +5,6 @@ import * as path from "node:path";
 import type { OAuthCredentials, OAuthLoginCallbacks } from "@earendil-works/pi-ai";
 import { detectAgyLoginClientId, extractAgyBuild, extractPackagedAgyTarget } from "./agy.ts";
 import {
-  defaultConfigFile,
-  loadProviderConfig,
-  resolveAntigravityUserAgent,
-  updateProviderConfig,
-} from "./config.ts";
-import {
   buildAntigravityUserAgent,
   DEFAULT_ENDPOINT,
   DEFAULT_USER_AGENT,
@@ -19,29 +13,25 @@ import {
   TOKEN_URL,
 } from "./constants.ts";
 import { fetchAntigravityHttp, fetchCloudCode } from "./http.ts";
+import {
+  loadProviderConfig,
+  resolveAntigravityUserAgent,
+  updateProviderConfig,
+} from "./json-store.ts";
+import { defaultConfigFile } from "./paths.ts";
+import type {
+  CredentialSource,
+  OAuthClientCredentials,
+  OAuthCredentialLike,
+} from "./ports.ts";
 
 export { DEFAULT_ENDPOINT, DEFAULT_USER_AGENT, FALLBACK_PROJECT_ID, PROVIDER_ID, TOKEN_URL };
+export type { CredentialSource, OAuthClientCredentials, OAuthCredentialLike };
 
 export interface AntigravityCredentials {
   token: string;
   projectId: string;
 }
-
-export interface OAuthCredentialLike {
-  access?: string;
-  refresh?: string;
-  expires?: number;
-  type?: string;
-  agyOAuthClient?: OAuthClientCredentials;
-}
-
-export type CredentialSource =
-  | { modelRegistry?: { getApiKeyForProvider?: (provider: string) => Promise<string | undefined> } }
-  | { apiKey?: string }
-  | { credential?: OAuthCredentialLike }
-  | string
-  | null
-  | undefined;
 
 export const NOT_LOGGED_IN = "Not logged in. Run /login antigravity first.";
 
@@ -69,11 +59,6 @@ export const SCOPES = [
   "https://www.googleapis.com/auth/aicode",
   "openid",
 ];
-
-export interface OAuthClientCredentials {
-  clientId: string;
-  clientSecret: string;
-}
 
 export interface OAuthClientOptions {
   clientId?: string;

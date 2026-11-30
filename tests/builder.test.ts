@@ -9,7 +9,7 @@ import {
   SKIP_THOUGHT_SIGNATURE_VALIDATOR,
 } from "../pi-provider-antigravity2/builder.ts";
 import type { ModelPlan } from "../pi-provider-antigravity2/model-catalog.ts";
-import { buildInitialPromptsConfig } from "../pi-provider-antigravity2/prompts.ts";
+import { buildInitialPromptsConfig } from "../pi-provider-antigravity2/prompts-sync.ts";
 
 test("adaptSystemInstructionText neutralizes Pi harness signatures while keeping content intact", () => {
   const fullPiPrompt = [

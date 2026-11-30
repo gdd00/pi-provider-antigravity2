@@ -1,4 +1,8 @@
-import { applySystemInstructionRewrites, loadDefaultPromptsBundle } from "./prompts.ts";
+import type { BuiltInPromptsBundle, WafRecoveryState } from "./ports.ts";
+import { applySystemInstructionRewrites } from "./prompt-rewrite.ts";
+import { getDefaultPromptsBundle } from "./prompts-bundle.ts";
+
+export type { WafRecoveryState };
 
 export const WAF_SAFE_FALLBACK_SYSTEM_PROMPT = "You are a coding assistant.";
 export const MAX_WAF_ISOLATION_PROBES = 20;
@@ -19,8 +23,49 @@ const EMERGENCY_PI_BOILERPLATE_RULES = [
   },
 ] as const;
 
-const cachedBlockedSnippets = new Set<string>();
-const warnedBlockedSnippets = new Set<string>();
+/**
+ * Creates a transport/session-scoped WAF recovery cache for discovered blocked snippets.
+ */
+export function createWafRecoveryState(
+  maxCachedSnippets = MAX_CACHED_WAF_SNIPPETS,
+): WafRecoveryState {
+  const cachedBlockedSnippets = new Set<string>();
+  const warnedBlockedSnippets = new Set<string>();
+
+  return {
+    getCachedBlockedSnippets(): string[] {
+      return [...cachedBlockedSnippets];
+    },
+    recordBlockedSnippet(snippet: string): void {
+      const normalized = snippet.trim();
+      if (!normalized) return;
+      if (cachedBlockedSnippets.has(normalized)) return;
+      if (cachedBlockedSnippets.size >= maxCachedSnippets) {
+        const oldest = cachedBlockedSnippets.values().next().value;
+        if (oldest !== undefined) cachedBlockedSnippets.delete(oldest);
+      }
+      cachedBlockedSnippets.add(normalized);
+    },
+    clear(): void {
+      cachedBlockedSnippets.clear();
+      warnedBlockedSnippets.clear();
+    },
+    warnAutoRemediationOnce(snippets: readonly string[]): void {
+      const fresh = snippets.filter((s) => s.trim() && !warnedBlockedSnippets.has(s.trim()));
+      if (fresh.length === 0) return;
+      for (const s of fresh) {
+        warnedBlockedSnippets.add(s.trim());
+      }
+      const previews = fresh.map((s) => {
+        const singleLine = s.trim().replace(/\s+/g, " ");
+        return singleLine.length > 100 ? `${singleLine.slice(0, 97)}...` : singleLine;
+      });
+      console.warn(
+        `[pi-provider-antigravity2] Auto-remediated Antigravity WAF 429 by removing blocked systemInstruction line(s): ${JSON.stringify(previews)}`,
+      );
+    },
+  };
+}
 
 export type ProbeOutcome =
   | { kind: "clean" }
@@ -58,52 +103,7 @@ class ProbeInconclusiveError extends Error {
   }
 }
 
-/**
- * Returns all systemInstruction snippets/lines discovered as WAF triggers in this process.
- */
-export function getCachedWafBlockedSnippets(): string[] {
-  return [...cachedBlockedSnippets];
-}
 
-/**
- * Records a discovered offending systemInstruction snippet in the bounded process cache.
- */
-export function recordWafBlockedSnippet(snippet: string): void {
-  const normalized = snippet.trim();
-  if (!normalized) return;
-  if (cachedBlockedSnippets.has(normalized)) return;
-  if (cachedBlockedSnippets.size >= MAX_CACHED_WAF_SNIPPETS) {
-    const oldest = cachedBlockedSnippets.values().next().value;
-    if (oldest !== undefined) cachedBlockedSnippets.delete(oldest);
-  }
-  cachedBlockedSnippets.add(normalized);
-}
-
-/**
- * Clears cached WAF snippets and warning dedupe state. Exposed for tests.
- */
-export function clearWafBlockedSnippets(): void {
-  cachedBlockedSnippets.clear();
-  warnedBlockedSnippets.clear();
-}
-
-/**
- * Emits a one-time diagnostic warning identifying the auto-removed WAF trigger line(s).
- */
-export function warnWafAutoRemediationOnce(snippets: readonly string[]): void {
-  const fresh = snippets.filter((s) => s.trim() && !warnedBlockedSnippets.has(s.trim()));
-  if (fresh.length === 0) return;
-  for (const s of fresh) {
-    warnedBlockedSnippets.add(s.trim());
-  }
-  const previews = fresh.map((s) => {
-    const singleLine = s.trim().replace(/\s+/g, " ");
-    return singleLine.length > 100 ? `${singleLine.slice(0, 97)}...` : singleLine;
-  });
-  console.warn(
-    `[pi-provider-antigravity2] Auto-remediated Antigravity WAF 429 by removing blocked systemInstruction line(s): ${JSON.stringify(previews)}`,
-  );
-}
 
 /**
  * Extracts concatenated text from `request.systemInstruction.parts`.
@@ -159,9 +159,11 @@ function cleanupEmptyXmlSections(text: string): string {
  * Used as a fast recovery step when an initial request triggers a synthetic WAF 429
  * (for example due to stale user config or `adaptSystemInstruction: false`).
  */
-export function applyEmergencyPiSanitization(text: string): string {
+export function applyEmergencyPiSanitization(
+  text: string,
+  bundle: BuiltInPromptsBundle = getDefaultPromptsBundle(),
+): string {
   if (!text) return text;
-  const bundle = loadDefaultPromptsBundle();
   const afterBuiltIn = applySystemInstructionRewrites(
     text,
     [...bundle.systemInstructionRewrites, ...EMERGENCY_PI_BOILERPLATE_RULES],

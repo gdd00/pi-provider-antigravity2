@@ -107,7 +107,7 @@ async function requestProviderPost(
 }
 
 /** Owns one session's requests and private connections, independent of policy. */
-export function createAntigravityHttpTransport() {
+export function createAntigravityHttpTransport(options?: { onReset?: () => void }) {
   let lifetime = new AbortController();
   let agents: ReturnType<typeof createAgents> | undefined;
   const getAgents = () => agents ??= createAgents();
@@ -139,6 +139,7 @@ export function createAntigravityHttpTransport() {
     agents?.http.destroy();
     agents?.https.destroy();
     agents = undefined;
+    options?.onReset?.();
   }
   function reset(): void {
     close();

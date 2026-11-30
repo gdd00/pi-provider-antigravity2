@@ -5,14 +5,19 @@ import {
   resolveCredentials,
   syncAntigravityClient,
 } from "./auth.ts";
-import { notifyCommandOutput, openSettings, type SettingsUiDeps } from "./config.ts";
 import { PROVIDER_ID } from "./constants.ts";
 import type { importAgyLogin } from "./import-agy.ts";
-import type { ModelCatalog } from "./model-catalog.ts";
-import type { AntigravityClient } from "./protocol.ts";
-import { createQuotaStatus, type QuotaStatus } from "./quota-status.ts";
+import { notifyCommandOutput } from "./notify.ts";
+import type {
+  AntigravityClient,
+  ModelCatalog,
+  QuotaStatus,
+  SettingsUiDeps,
+} from "./ports.ts";
+import { createQuotaFooterField } from "./quota-status.ts";
 import { executeWebSearchCommand } from "./search.ts";
-import { createQuotaFooterField, createUnsignedToolCallsField } from "./settings.ts";
+import { createUnsignedToolCallsField } from "./settings.ts";
+import { openSettings } from "./settings-ui.ts";
 
 export interface SubcommandCompletion {
   value: string;
@@ -21,10 +26,10 @@ export interface SubcommandCompletion {
 }
 
 export interface AntigravityCommandsDeps {
-  quotaStatus?: QuotaStatus;
+  quotaStatus: QuotaStatus;
   catalog: ModelCatalog;
   refreshModels(ctx: ExtensionCommandContext): Promise<void>;
-  client?: AntigravityClient;
+  client: AntigravityClient;
   syncClient?: typeof syncAntigravityClient;
   importAgy?: (signal: AbortSignal | undefined, confirmReplace: () => Promise<boolean>) => ReturnType<typeof importAgyLogin>;
   uiDeps?: SettingsUiDeps;
@@ -194,8 +199,7 @@ const SUBCOMMANDS: readonly SubcommandDef[] = Object.freeze([
     description: "Configure provider settings",
     aliases: Object.freeze(["setting"]),
     run: async ({ ctx, quotaStatus, uiDeps }) => {
-      const qs = quotaStatus ?? createQuotaStatus();
-      await openSettings(ctx, [createQuotaFooterField(qs), createUnsignedToolCallsField()], {
+      await openSettings(ctx, [createQuotaFooterField(quotaStatus), createUnsignedToolCallsField()], {
         uiDeps,
       });
     },

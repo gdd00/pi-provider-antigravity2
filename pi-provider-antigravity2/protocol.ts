@@ -4,7 +4,6 @@ import {
   requireCredentials,
   resolveCredentials,
 } from "./auth.ts";
-import { resolveAntigravityUserAgent } from "./config.ts";
 import {
   DEFAULT_ENDPOINT,
   DEFAULT_HOST,
@@ -14,6 +13,12 @@ import {
   PROVIDER_NAME,
 } from "./constants.ts";
 import { fetchCloudCode } from "./http.ts";
+import { resolveAntigravityUserAgent } from "./json-store.ts";
+import type {
+  AntigravityClient,
+  AntigravityPostParams,
+  AntigravityStreamResult,
+} from "./ports.ts";
 
 export {
   AntigravityAuthError,
@@ -60,21 +65,7 @@ export class AntigravityHttpError extends Error {
   }
 }
 
-export interface AntigravityPostParams {
-  auth: string | { token: string };
-  path: string;
-  body: unknown;
-  endpoint?: string;
-  userAgent?: string;
-  headers?: Record<string, string>;
-  signal?: AbortSignal;
-  fetchImpl?: typeof fetch;
-}
-
-export interface AntigravityStreamResult {
-  response: Response;
-  stream: ReadableStream<Uint8Array>;
-}
+export type { AntigravityPostParams, AntigravityStreamResult };
 
 function resolveToken(auth: string | { token: string }): string {
   if (typeof auth === "string") return auth;
@@ -156,27 +147,7 @@ export async function postAntigravityStream(
   return { response: res, stream: res.body };
 }
 
-export interface AntigravityClient {
-  readonly endpoint: string;
-  readonly userAgent: string;
-
-  fetchAvailableModels(source?: CredentialSource, signal?: AbortSignal): Promise<any>;
-  retrieveQuotaSummary(source?: CredentialSource, signal?: AbortSignal): Promise<any>;
-  streamGenerateContent(params: {
-    source: CredentialSource;
-    body: unknown;
-    endpoint?: string;
-    headers?: Record<string, string>;
-    signal?: AbortSignal;
-  }): Promise<AntigravityStreamResult>;
-  postJson<T>(
-    source: CredentialSource,
-    path: string,
-    body?: unknown,
-    signal?: AbortSignal,
-    headers?: Record<string, string>,
-  ): Promise<T>;
-}
+export type { AntigravityClient };
 
 /**
  * Creates a reusable Antigravity protocol client with configurable endpoint, User-Agent, and fetch implementation.
@@ -270,4 +241,3 @@ export function createAntigravityClient(options?: {
   };
 }
 
-export const defaultAntigravityClient = createAntigravityClient();

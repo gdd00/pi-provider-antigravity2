@@ -9,7 +9,8 @@ import {
   resolveAgyImportOAuthClient,
   type OAuthClientOptions,
 } from "./auth.ts";
-import { defaultConfigFile, writeJsonAtomically } from "./config.ts";
+import { writeJsonAtomically } from "./json-store.ts";
+import { defaultConfigFile } from "./paths.ts";
 import { PROVIDER_ID } from "./constants.ts";
 
 const runFile = promisify(execFile);
