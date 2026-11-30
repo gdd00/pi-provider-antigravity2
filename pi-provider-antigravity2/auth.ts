@@ -17,6 +17,7 @@ import {
   FALLBACK_PROJECT_ID,
   PROVIDER_ID,
 } from "./constants.ts";
+import { fetchAntigravityHttp, fetchCloudCode } from "./http.ts";
 
 export { DEFAULT_ENDPOINT, DEFAULT_USER_AGENT, FALLBACK_PROJECT_ID, PROVIDER_ID };
 
@@ -484,7 +485,7 @@ export function extractCodeFromInput(rawInput: string): string {
 export async function fetchProjectId(
   token: string,
   signal?: AbortSignal,
-  fetchImpl: typeof fetch = fetch,
+  fetchImpl: typeof fetch = fetchCloudCode,
   configFile?: string,
 ): Promise<string> {
   try {
@@ -503,6 +504,8 @@ export async function fetchProjectId(
       if (data.cloudaicompanionProject) {
         return data.cloudaicompanionProject;
       }
+    } else {
+      await res.body?.cancel();
     }
   } catch (err) {
     if (signal?.aborted) throw err;
@@ -515,7 +518,7 @@ export async function fetchProjectId(
  */
 export async function loginAntigravity(
   callbacks: OAuthLoginCallbacks,
-  fetchImpl: typeof fetch = fetch,
+  fetchImpl: typeof fetch = fetchAntigravityHttp,
   clientOptions?: OAuthClientOptions,
 ): Promise<OAuthCredentials> {
   const { clientId, clientSecret, configFile, save } = await resolveOrSetupOAuthClientForLogin(
@@ -623,7 +626,7 @@ export async function loginAntigravity(
 export async function refreshAntigravityToken(
   credentials: OAuthCredentials & Pick<OAuthCredentialLike, "agyOAuthClient">,
   signal?: AbortSignal,
-  fetchImpl: typeof fetch = fetch,
+  fetchImpl: typeof fetch = fetchAntigravityHttp,
   clientOptions?: OAuthClientOptions,
 ): Promise<OAuthCredentials & Pick<OAuthCredentialLike, "agyOAuthClient">> {
   const normalizedRefresh = normalizeRefreshToken(credentials.refresh || "");

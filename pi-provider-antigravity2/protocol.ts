@@ -13,6 +13,7 @@ import {
   PROVIDER_ID,
   PROVIDER_NAME,
 } from "./constants.ts";
+import { fetchCloudCode } from "./http.ts";
 
 export {
   AntigravityAuthError,
@@ -103,7 +104,7 @@ async function postAntigravityRaw({
   headers,
   body,
   signal,
-  fetchImpl = fetch,
+  fetchImpl = fetchCloudCode,
 }: AntigravityPostParams): Promise<Response> {
   const token = resolveToken(auth);
   const mergedHeaders: Record<string, string> = {
@@ -188,7 +189,7 @@ export function createAntigravityClient(options?: {
 }): AntigravityClient {
   const endpoint = options?.endpoint || DEFAULT_ENDPOINT;
   const getUserAgent = () => options?.userAgent || resolveAntigravityUserAgent(options?.configFile);
-  const fetchImpl = options?.fetch || fetch;
+  const fetchImpl = options?.fetch ?? fetchCloudCode;
 
   return {
     endpoint,

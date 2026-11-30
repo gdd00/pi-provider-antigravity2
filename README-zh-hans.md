@@ -19,7 +19,7 @@
 
 - **⚙️ 完全使用 Pi Core 的 Agent Loop 与内置工具**：所有对话循环、上下文管理、思考过程，以及 `read`、`bash`、`edit`、`write` 等原生工具调用，**100% 由 `pi` 自身执行**。
 - **`agy` 仅用于可选登录配置**：日常对话和令牌刷新由 Pi 完成，没有第三方运行时 npm 依赖。Linux 上仅在 `/login antigravity`、`/antigravity sync-client` 或 `/antigravity import-agy` 时尝试运行 `agy`，识别 OAuth 客户端配置。
-- **🌐 直连 Cloud Code Assist HTTP/SSE**：直接通过原生 `fetch` 对接 `https://daily-cloudcode-pa.googleapis.com/v1internal`，原生支持流式输出、`xhigh` 思考等级（如 `thinkingLevel: 100`）、多轮 `thoughtSignature` 签名保留与跨模型族工具历史兼容。
+- **🌐 直连 Cloud Code Assist HTTP/SSE**：直接通过原生 HTTP/SSE 对接 `https://daily-cloudcode-pa.googleapis.com/v1internal`，原生支持流式输出、`xhigh` 思考等级（如 `thinkingLevel: 100`）、多轮 `thoughtSignature` 签名保留与跨模型族工具历史兼容。
 
 ---
 
@@ -104,6 +104,8 @@
 生成的 User-Agent 包含 `datacollection_opt_in=false` 和 `host_path=unknown/unknown`；这个请求头不包含本地路径。执行 `/antigravity sync-client` 可重新生成已保存的值，无需重新登录。
 
 如果没装 `agy` 或无法识别构建信息，登录会保留已有的 `userAgent`。也可以手动填写单行 ASCII 字符串；不设置时，扩展按当前系统和架构生成内置默认值。
+
+Cloud Code 请求默认发送 `Accept-Encoding: gzip`，不额外发送 `Accept` 或 `Connection`。OAuth token 请求继续使用运行时的 `fetch`；配置了代理、但旧版 Node 不支持 HTTP Agent 代理配置时，Cloud Code 请求也回退到 `fetch`。
 
 ---
 
@@ -211,9 +213,7 @@ pi -e /path/to/repo
 
 ### 空闲断连
 
-推荐安装独立扩展 `pi-provider-afk`，以减少 Pi 空闲时不必要的后台请求。目前尚不清楚这类请求是否是导致账号封禁的因素之一，安装该扩展也不代表可以避免封禁。
-
-默认空闲 90 秒后断连。打开 `/provider-afk` → **Providers**，选中 `antigravity` 并按 Enter 可切换为保持连接。不安装则没有空闲计时器。
+Antigravity 将私有 HTTP 传输注册为 Pi 会话资源。空闲时是否清理由可选扩展 `pi-provider-afk` 决定：在 `/provider-afk` → **Providers** 中开启 `antigravity`。清理会在本地取消在途请求并关闭私有连接池；下一次请求可重新连接。Antigravity 不维护空闲计时器，也不因启用 AFK 修改 HTTP 请求头。
 
 ### 💬 内置命令与工具
 

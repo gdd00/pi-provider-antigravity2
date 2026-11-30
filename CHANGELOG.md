@@ -2,9 +2,10 @@
 
 ## Unreleased
 
-- Move the 90-second idle policy to the optional `pi-provider-afk` extension. Antigravity still cancels its own requests when the policy applies.
+- Remove the Antigravity AFK adapter. Register private HTTP transport cleanup with Pi so optional `pi-provider-afk` owns the idle policy and no AFK behavior changes request headers.
 - Fix agy client discovery on Linux when `bin/agy` is a launcher for the packaged executable.
 - Update generated HTTP User-Agents to the agy 1.5.20 format, with data collection opt-out and an unknown host path.
+- Match agy's default Cloud Code HTTP headers: advertise gzip without adding `Accept` or `Connection`.
 
 ## [0.3.0] - 2026-11-23
 

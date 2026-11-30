@@ -3,6 +3,7 @@ import {
   collapseSystemMessages,
   getCurrentSystemPrompt,
   getCurrentTools,
+  registerSessionResourceCleanup,
   type Model,
 } from "@earendil-works/pi-ai";
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai/compat";
@@ -13,11 +14,11 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { SettingsList } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
-import { bindProviderAfk } from "./afk.ts";
 import { AntigravityAuthError, getApiKey, loginAntigravity, refreshAntigravityToken, syncAntigravityClient } from "./auth.ts";
 import { createAntigravityCommands } from "./commands.ts";
 import { getAgentDir } from "./config.ts";
 import { PROVIDER_API } from "./constants.ts";
+import { createAntigravityHttpTransport } from "./http.ts";
 import { importAgyLogin } from "./import-agy.ts";
 import { initializePromptSync } from "./prompts.ts";
 import { createModelCatalog } from "./model-catalog.ts";
@@ -45,8 +46,21 @@ export default function antigravityProviderExtension(pi: ExtensionAPI) {
   const agentDir = getAgentDir();
   const promptsFile = initializePromptSync(pi, { agentDir, piVersion: PI_VERSION });
 
-  const afk = bindProviderAfk(pi);
-  const client = createAntigravityClient({ fetch: afk.fetch });
+  const transport = createAntigravityHttpTransport();
+  let unregisterCleanup: (() => void) | undefined;
+  pi.on("session_start", (_event, ctx) => {
+    const sessionId = ctx.sessionManager.getSessionId();
+    unregisterCleanup?.();
+    unregisterCleanup = sessionId ? registerSessionResourceCleanup(id => {
+      if (id === sessionId) transport.reset();
+    }) : undefined;
+  });
+  pi.on("session_shutdown", () => {
+    unregisterCleanup?.();
+    unregisterCleanup = undefined;
+    transport.close();
+  });
+  const client = createAntigravityClient({ fetch: transport.fetch });
   const catalog = createModelCatalog({ client, agentDir });
   const quotaStatus = createQuotaStatus({ client });
   // No refreshModels hook: Pi's model selectors must not start catalog or OAuth I/O.
@@ -59,26 +73,16 @@ export default function antigravityProviderExtension(pi: ExtensionAPI) {
       oauth: {
         name: PROVIDER_NAME,
         isSubscription: true,
-        login: (callbacks) => {
-          afk.activity();
-          return loginAntigravity({
-            ...callbacks,
-            onPrompt: async (prompt) => {
-              const answer = await callbacks.onPrompt(prompt);
-              afk.activity(); // The browser login can take longer than 90 seconds.
-              return answer;
-            },
-          }, afk.fetch);
-        },
+        login: (callbacks) => loginAntigravity(callbacks, transport.fetch),
         refreshToken: (credentials, signal) =>
-          refreshAntigravityToken(credentials, afk.signal(signal), afk.fetch),
+          refreshAntigravityToken(credentials, transport.signal(signal), transport.fetch),
         getApiKey,
       },
       streamSimple: (model, context, options) =>
         streamAntigravity(
           model,
           context,
-          { ...(options as AntigravityStreamOptions | undefined), signal: afk.signal(options?.signal) },
+          { ...(options as AntigravityStreamOptions | undefined), signal: transport.signal(options?.signal) },
           catalog,
           client,
           {
@@ -90,7 +94,7 @@ export default function antigravityProviderExtension(pi: ExtensionAPI) {
               getCurrentTools,
             },
           },
-          { promptsFile, fetchImpl: afk.fetch },
+          { promptsFile, fetchImpl: transport.fetch },
         ),
     });
   };
@@ -102,13 +106,13 @@ export default function antigravityProviderExtension(pi: ExtensionAPI) {
     client,
     async refreshModels(ctx) {
       if (isOfflineMode()) throw new Error("Cannot refresh models in offline mode.");
-      const models = await catalog.refresh(ctx, afk.signal(ctx.signal));
+      const models = await catalog.refresh(ctx, transport.signal(ctx.signal));
       registerModels(models);
     },
-    syncClient: (signal) => syncAntigravityClient(afk.signal(signal), afk.fetch),
+    syncClient: (signal) => syncAntigravityClient(transport.signal(signal), transport.fetch),
     importAgy: (signal, confirmReplace) => {
       if (isOfflineMode()) throw new AntigravityAuthError("Cannot import agy login in offline mode.");
-      return importAgyLogin(afk.signal(signal), afk.fetch, { confirmReplace });
+      return importAgyLogin(transport.signal(signal), transport.fetch, { confirmReplace });
     },
     uiDeps: {
       getSettingsListTheme,
@@ -117,15 +121,12 @@ export default function antigravityProviderExtension(pi: ExtensionAPI) {
     },
   });
 
-  quotaStatus.bind(pi, () => !afk.signal().aborted);
+  quotaStatus.bind(pi, transport.signal);
   registerWebSearchTool(pi, { client, catalog, typeBuilder: Type, promptsFile });
 
   pi.registerCommand(PROVIDER_ID, {
     description: "Manage Antigravity usage, models, client settings, and login",
     getArgumentCompletions: (prefix) => commands.complete(prefix),
-    handler: async (args, ctx) => {
-      afk.activity(); // Slash commands bypass Pi's input event.
-      await commands.handle(args, ctx);
-    },
+    handler: (args, ctx) => commands.handle(args, ctx),
   });
 }

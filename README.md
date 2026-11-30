@@ -19,7 +19,7 @@ This extension is **strictly a Pi provider, auth, and protocol adapter**:
 
 - **⚙️ Full Pi Core Agent Loop & Built-in Tools**: All conversation turns, context management, reasoning, and native tool execution (`read`, `bash`, `edit`, `write`, etc.) are **100% executed by `pi` itself**.
 - **Optional `agy` Setup**: Pi runs conversations and refreshes tokens itself, with no third-party runtime npm dependencies. On Linux, the extension can run `agy` during `/login antigravity`, `/antigravity sync-client`, or `/antigravity import-agy` to identify its OAuth client configuration.
-- **🌐 Direct Cloud Code Assist HTTP/SSE**: Speaks directly to `https://daily-cloudcode-pa.googleapis.com/v1internal` over native `fetch`, supporting streaming responses, `xhigh` thinking levels (e.g. `thinkingLevel: 100`), multi-turn `thoughtSignature` preservation, and cross-family tool history compatibility.
+- **🌐 Direct Cloud Code Assist HTTP/SSE**: Speaks directly to `https://daily-cloudcode-pa.googleapis.com/v1internal` over native HTTP/SSE, supporting streaming responses, `xhigh` thinking levels (e.g. `thinkingLevel: 100`), multi-turn `thoughtSignature` preservation, and cross-family tool history compatibility.
 
 ---
 
@@ -104,6 +104,8 @@ Every time you run `/login antigravity`:
 Generated User-Agents include `datacollection_opt_in=false` and `host_path=unknown/unknown`; this header does not include your local path. Run `/antigravity sync-client` to regenerate a saved value without logging in again.
 
 If `agy` is missing or its build metadata is unrecognized, login leaves the existing `userAgent` alone. You can set it manually to a single-line ASCII string. If unset, the extension uses the built-in default for your OS and architecture.
+
+By default, Cloud Code requests advertise `Accept-Encoding: gzip` without adding `Accept` or `Connection`. OAuth token calls continue to use the runtime's `fetch`; Cloud Code also falls back to it when a proxy is configured on an older Node runtime without agent-level proxy support.
 
 ---
 
@@ -211,9 +213,7 @@ If you already have a Google OAuth refresh token (for headless servers, containe
 
 ### Idle disconnect
 
-We recommend installing `pi-provider-afk` to reduce unnecessary background requests while Pi is idle. Whether idle background traffic contributes to account bans is unknown; this extension is not a safeguard against bans.
-
-The default idle timeout is 90 seconds. Open `/provider-afk` → **Providers** and toggle `antigravity` to keep it connected. Without it, Antigravity has no idle timer.
+Antigravity registers its private HTTP transport with Pi's session resource cleanup. The optional `pi-provider-afk` extension decides when to clean up idle sessions; enable `antigravity` under `/provider-afk` → **Providers**. Cleanup cancels in-flight requests and closes private pooled sockets locally. The next request can reconnect. Antigravity has no idle timer and does not change HTTP headers when AFK management is enabled.
 
 ### 💬 Built-in Commands & Tool
 

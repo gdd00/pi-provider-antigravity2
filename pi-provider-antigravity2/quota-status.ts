@@ -106,7 +106,7 @@ export interface QuotaStatusDeps {
 }
 
 export interface QuotaStatus {
-  bind(pi: ExtensionAPI, allowRefresh?: () => boolean): void;
+  bind(pi: ExtensionAPI, requestSignal?: () => AbortSignal): void;
   formatUsage(ctx: ExtensionCommandContext & { signal?: AbortSignal }): Promise<string>;
   inspectUsage(ctx: QuotaStatusCtx & { signal?: AbortSignal }): Promise<string>;
   mode(): QuotaFooterMode;
@@ -449,10 +449,9 @@ export class QuotaStatusCoordinator implements QuotaStatus {
     return this.store.loadMode();
   }
 
-  bind(pi: ExtensionAPI, allowRefresh = () => true): void {
+  bind(pi: ExtensionAPI, requestSignal?: () => AbortSignal): void {
     if (typeof pi?.on !== "function") return;
-    const update = (ctx: QuotaStatusCtx) =>
-      allowRefresh() ? this.refreshAndPaint(ctx) : this.paint(ctx);
+    const update = (ctx: QuotaStatusCtx) => this.refreshAndPaint(ctx, requestSignal?.());
     pi.on("session_start", (_event, ctx) => update(ctx));
     // Selecting a model updates the display only; it must not start a request.
     pi.on("model_select", (event, ctx) => {
@@ -494,9 +493,9 @@ export class QuotaStatusCoordinator implements QuotaStatus {
     return this.fetchOnce(ctx, opts.signal);
   }
 
-  async refreshAndPaint(ctx: QuotaStatusCtx): Promise<void> {
+  async refreshAndPaint(ctx: QuotaStatusCtx, signal?: AbortSignal): Promise<void> {
     this.paint(ctx);
-    await this.refresh(ctx);
+    await this.refresh(ctx, { signal });
     this.paint(ctx);
   }
 
